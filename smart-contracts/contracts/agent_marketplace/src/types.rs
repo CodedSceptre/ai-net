@@ -157,6 +157,35 @@ pub struct AuctionFinalized {
     pub winning_bid: i128,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeaturedAuction {
+    pub agent_id: Address,
+    pub highest_bid: i128,
+    pub highest_bidder: Option<Address>,
+    pub started_at: u64,
+    pub ends_at: u64,
+    pub finalized: bool,
+    pub featured_until: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeaturedBidPlaced {
+    pub agent_id: Address,
+    pub bidder: Address,
+    pub bid_amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeaturedSlotWon {
+    pub agent_id: Address,
+    pub winner: Address,
+    pub winning_bid: i128,
+    pub featured_until: u64,
+}
+
 /// An agent profile returned by a capability search.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]

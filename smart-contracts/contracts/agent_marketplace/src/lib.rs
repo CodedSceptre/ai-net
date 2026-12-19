@@ -38,6 +38,9 @@ pub enum DataKey {
     AuctionToken,
     AuctionCounter,
     Auction(Bytes),
+    FeaturedTreasury,
+    FeaturedAuction(Address),
+    FeaturedAgents,
 }
 
 #[contract]
@@ -418,6 +421,193 @@ impl AgentMarketplaceContract {
         }
         storage.set(&DataKey::AuctionToken, &token);
         Ok(())
+    }
+
+    pub fn set_featured_treasury(env: Env, treasury: Address) -> Result<(), Error> {
+        require_admin(&env)?;
+        treasury.require_auth();
+        env.storage().instance().set(&DataKey::FeaturedTreasury, &treasury);
+        Ok(())
+    }
+
+    pub fn bid_for_featured_slot(
+        env: Env,
+        agent_id: Address,
+        bid_amount: i128,
+    ) -> Result<(), Error> {
+        require_not_paused(&env)?;
+        let bidder = env.invoker();
+        bidder.require_auth();
+        if bid_amount <= 0 {
+            return Err(Error::InvalidPrice);
+        }
+        Self::auction_token(&env)?;
+        env.storage()
+            .instance()
+            .get::<DataKey, Address>(&DataKey::FeaturedTreasury)
+            .ok_or(Error::Unauthorized)?;
+
+        let now = env.ledger().timestamp();
+        let mut auction: FeaturedAuction = env
+            .storage()
+            .persistent()
+            .get(&DataKey::FeaturedAuction(agent_id.clone()))
+            .unwrap_or(FeaturedAuction {
+                agent_id: agent_id.clone(),
+                highest_bid: 0,
+                highest_bidder: None,
+                started_at: now,
+                ends_at: now.saturating_add(86_400),
+                finalized: false,
+                featured_until: 0,
+            });
+
+        if auction.finalized {
+            auction = FeaturedAuction {
+                agent_id: agent_id.clone(),
+                highest_bid: 0,
+                highest_bidder: None,
+                started_at: now,
+                ends_at: now.saturating_add(86_400),
+                finalized: false,
+                featured_until: 0,
+            };
+        }
+        if now >= auction.ends_at {
+            return Err(Error::AuctionExpired);
+        }
+        if bid_amount <= auction.highest_bid {
+            return Err(Error::BidTooLow);
+        }
+
+        let previous_bidder = auction.highest_bidder.clone();
+        let previous_amount = auction.highest_bid;
+        let token_address = Self::auction_token(&env)?;
+        let token = token::Client::new(&env, &token_address);
+        let escrow = env.current_contract_address();
+        token.transfer(&bidder, &escrow, &bid_amount);
+        if let Some(previous_bidder) = previous_bidder {
+            token.transfer(&escrow, &previous_bidder, &previous_amount);
+        }
+
+        auction.highest_bid = bid_amount;
+        auction.highest_bidder = Some(bidder.clone());
+        env.storage()
+            .persistent()
+            .set(&DataKey::FeaturedAuction(agent_id.clone()), &auction);
+        env.events().publish(
+            (symbol_short!("market"), symbol_short!("feat_bid")),
+            FeaturedBidPlaced {
+                agent_id,
+                bidder,
+                bid_amount,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn settle_featured_slot(env: Env, agent_id: Address) -> Result<(), Error> {
+        let mut auction: FeaturedAuction = env
+            .storage()
+            .persistent()
+            .get(&DataKey::FeaturedAuction(agent_id.clone()))
+            .ok_or(Error::NotFound)?;
+        if auction.finalized {
+            return Err(Error::AuctionAlreadyFinalized);
+        }
+        if env.ledger().timestamp() < auction.ends_at {
+            return Err(Error::AuctionNotExpired);
+        }
+
+        auction.finalized = true;
+        if let Some(winner) = auction.highest_bidder.clone() {
+            auction.featured_until = env
+                .ledger()
+                .timestamp()
+                .saturating_add(604_800);
+            let treasury: Address = env
+                .storage()
+                .instance()
+                .get(&DataKey::FeaturedTreasury)
+                .ok_or(Error::Unauthorized)?;
+            let token_address = Self::auction_token(&env)?;
+            token::Client::new(&env, &token_address).transfer(
+                &env.current_contract_address(),
+                &treasury,
+                &auction.highest_bid,
+            );
+
+            let mut agents: Vec<Address> = env
+                .storage()
+                .instance()
+                .get(&DataKey::FeaturedAgents)
+                .unwrap_or_else(|| Vec::new(&env));
+            if !agents.contains(agent_id.clone()) {
+                agents.push_back(agent_id.clone());
+                env.storage().instance().set(&DataKey::FeaturedAgents, &agents);
+            }
+            env.events().publish(
+                (symbol_short!("market"), symbol_short!("feat_win")),
+                FeaturedSlotWon {
+                    agent_id: agent_id.clone(),
+                    winner,
+                    winning_bid: auction.highest_bid,
+                    featured_until: auction.featured_until,
+                },
+            );
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::FeaturedAuction(agent_id), &auction);
+        Ok(())
+    }
+
+    pub fn get_featured_agents(env: Env) -> Vec<Address> {
+        let agents: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::FeaturedAgents)
+            .unwrap_or_else(|| Vec::new(&env));
+        let now = env.ledger().timestamp();
+        let mut active = Vec::<Address>::new(&env);
+        for agent in agents.iter() {
+            if let Some(auction) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, FeaturedAuction>(&DataKey::FeaturedAuction(agent.clone()))
+            {
+                if auction.finalized && auction.featured_until > now {
+                    active.push_back(agent);
+                }
+            }
+        }
+        let mut i = 0;
+        while i < active.len() {
+            let mut j = i + 1;
+            while j < active.len() {
+                let left = active.get(i).unwrap();
+                let right = active.get(j).unwrap();
+                let left_bid = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, FeaturedAuction>(&DataKey::FeaturedAuction(left.clone()))
+                    .map(|a| a.highest_bid)
+                    .unwrap_or(0);
+                let right_bid = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, FeaturedAuction>(&DataKey::FeaturedAuction(right.clone()))
+                    .map(|a| a.highest_bid)
+                    .unwrap_or(0);
+                if right_bid > left_bid {
+                    active.set(i, &right);
+                    active.set(j, &left);
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        active
     }
 
     pub fn create_auction(
