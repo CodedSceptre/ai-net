@@ -34,17 +34,9 @@
 mod types;
 
 pub use types::{
-    CoordinatorSetEvent, DataKey, Error, OracleManagerSetEvent, PenaltyReason, SlaSettlement,
+    BatchRootSubmitted, ContractUpgradedEvent, CoordinatorSetEvent, CoordinatorUpdatedEvent,
+    DataKey, Error, OracleManagerSetEvent, PenaltyReason, ResultVerifiedEvent, SlaSettlement,
     SlaStatus, SlaViolatedEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
-    TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, DEFAULT_TTL_DAYS,
-    LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS, TASK_LIFECYCLE_EVENT_VERSION,
-    ContractUpgradedEvent, CoordinatorSetEvent, DataKey, Error, OracleManagerSetEvent,
-    ResultVerifiedEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
-    TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, DEFAULT_TTL_DAYS,
-    LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS, TASK_CONFIG_EVENT_VERSION,
-    TASK_LIFECYCLE_EVENT_VERSION,
-    BatchRootSubmitted, ContractUpgradedEvent, CoordinatorSetEvent, DataKey, Error,
-    OracleManagerSetEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
     TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, TaskVerifiedInBatch,
     DEFAULT_TTL_DAYS, LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS,
     TASK_CONFIG_EVENT_VERSION, TASK_LIFECYCLE_EVENT_VERSION,
@@ -53,16 +45,8 @@ pub use types::{
 use types::TaskResult;
 
 use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, Bytes, BytesN, Env, IntoVal, Map, String,
-    Symbol, TryIntoVal, Val, Vec,
-    ContractUpgradedEvent, CoordinatorSetEvent, DataKey, Error, OracleManagerSetEvent,
-    TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent, TaskFinalizedEvent, TaskMetadata,
-    TaskStatus, TaskUpdatedEvent, DEFAULT_TTL_DAYS, LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES,
-    MAX_TTL_DAYS, TASK_CONFIG_EVENT_VERSION, TASK_LIFECYCLE_EVENT_VERSION,
-};
-
-use soroban_sdk::{
-    contract, contractimpl, symbol_short, Address, Bytes, BytesN, Env, IntoVal, String, Symbol, Vec,
+    contract, contractimpl, symbol_short, Address, Bytes, BytesN, Env, IntoVal, String, Symbol,
+    Vec,
 };
 
 const MAX_BATCH_TASKS: u32 = 1_000;
@@ -99,24 +83,10 @@ fn is_expired(env: &Env, metadata: &TaskMetadata) -> bool {
 }
 
 fn read_metadata(env: &Env, task_id: &BytesN<32>) -> Result<TaskMetadata, Error> {
-    let key = DataKey::Task(task_id.clone());
-    let mut fields: Map<Symbol, Val> = env
-        .storage()
-        .persistent()
-        .get(&key)
-        .ok_or(Error::NotFound)?;
-    let deadline = Symbol::new(env, "sla_deadline");
-    if !fields.contains_key(deadline.clone()) {
-        fields.set(deadline, 0u64.into_val(env));
-    }
-    let value: Val = fields.into_val(env);
-    let metadata = value.try_into_val(env).map_err(|_| Error::NotFound)?;
     let metadata = load_metadata(env, task_id)?;
-
     if is_expired(env, &metadata) {
         return Err(Error::Expired);
     }
-
     Ok(metadata)
 }
 
@@ -136,6 +106,8 @@ fn sla_status(env: &Env, task: &TaskMetadata) -> SlaStatus {
     } else {
         SlaStatus::Ok
     }
+}
+
 fn load_metadata(env: &Env, task_id: &BytesN<32>) -> Result<TaskMetadata, Error> {
     env.storage()
         .persistent()
@@ -402,6 +374,15 @@ impl TaskStoreContract {
                 coordinator: coordinator.clone(),
             },
         );
+        env.events().publish(
+            (symbol_short!("task_str"), symbol_short!("coord_upd")),
+            CoordinatorUpdatedEvent {
+                version: TASK_CONFIG_EVENT_VERSION,
+                old_coordinator: env.storage().instance().get(&DataKey::Coordinator),
+                new_coordinator: coordinator,
+                ledger: env.ledger().sequence(),
+            },
+        );
         Ok(())
     }
 
@@ -415,6 +396,7 @@ impl TaskStoreContract {
     /// Requires admin authorization.
     pub fn rotate_coordinator(env: Env, new_coordinator: Address) -> Result<(), Error> {
         require_admin(&env)?;
+        let old_coordinator: Option<Address> = env.storage().instance().get(&DataKey::Coordinator);
         env.storage()
             .instance()
             .set(&DataKey::Coordinator, &new_coordinator);
@@ -423,6 +405,15 @@ impl TaskStoreContract {
             CoordinatorSetEvent {
                 version: TASK_CONFIG_EVENT_VERSION,
                 coordinator: new_coordinator.clone(),
+            },
+        );
+        env.events().publish(
+            (symbol_short!("task_str"), symbol_short!("coord_upd")),
+            CoordinatorUpdatedEvent {
+                version: TASK_CONFIG_EVENT_VERSION,
+                old_coordinator,
+                new_coordinator,
+                ledger: env.ledger().sequence(),
             },
         );
         Ok(())
@@ -935,6 +926,13 @@ impl TaskStoreContract {
                 task_id,
                 agent_id: settlement.agent_id,
                 deadline: task.sla_deadline,
+                penalty: PenaltyReason::SLABreach,
+            },
+        );
+
+        Ok(())
+    }
+
     /// Commit once, using the task's existing expiry timestamp as its submission deadline.
     pub fn commit_result(
         env: Env,

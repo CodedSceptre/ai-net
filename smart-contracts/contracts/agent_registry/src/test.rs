@@ -10,7 +10,7 @@ use super::*;
 use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke},
     Address, BytesN, Env, FromVal, IntoVal, Map, String, Symbol,
 };
 
@@ -2586,4 +2586,108 @@ fn batch_register_insufficient_bond_fails_entry() {
         env.storage().persistent().has(&agent_key)
     });
     assert!(!exists);
+}
+
+// ─── Coordinator authorization model (issue #1040) ──────────────────────────
+
+fn coordinator_fixture() -> (
+    Env,
+    AgentRegistryContractClient<'static>,
+    Address,
+    Address,
+    Symbol,
+) {
+    let (env, client, admin) = setup_with_admin();
+    let coordinator = Address::generate(&env);
+    let agent_id = Symbol::new(&env, "coord_agent");
+    let owner = Address::generate(&env);
+    client.register_agent(&make_record(&env, "coord_agent", "research", owner));
+    client.set_coordinator(&coordinator);
+    (env, client, admin, coordinator, agent_id)
+}
+
+#[test]
+fn set_coordinator_requires_admin_auth() {
+    let env = Env::default();
+    let id = env.register(AgentRegistryContract, ());
+    let client = AgentRegistryContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    env.mock_auths(&[MockAuth {
+        address: &admin,
+        invoke: &MockAuthInvoke {
+            contract: &id,
+            fn_name: "initialize",
+            args: (&admin,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    client.initialize(&admin);
+
+    env.mock_auths(&[MockAuth {
+        address: &attacker,
+        invoke: &MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_coordinator",
+            args: (&attacker,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_set_coordinator(&attacker).is_err());
+    assert_eq!(client.get_coordinator(), None);
+}
+
+#[test]
+fn set_coordinator_stores_address_and_emits_event() {
+    let (env, client, _admin, coordinator, _agent_id) = coordinator_fixture();
+    assert_eq!(client.get_coordinator(), Some(coordinator.clone()));
+
+    let expected = soroban_sdk::vec![
+        &env,
+        symbol_short!("registry").into_val(&env),
+        symbol_short!("coord_upd").into_val(&env),
+    ];
+    let updates = env
+        .events()
+        .all()
+        .iter()
+        .filter(|(emitter, topics, _)| *emitter == client.address && *topics == expected)
+        .count();
+    assert_eq!(updates, 1);
+}
+
+#[test]
+fn coordinator_authorized_entry_points_succeed() {
+    let (env, client, _admin, _coordinator, agent_id) = coordinator_fixture();
+
+    client.record_task_completion(&agent_id, &true, &120, &500);
+    let analytics = client.get_analytics(&agent_id);
+    assert_eq!(analytics.total_tasks, 1);
+    assert_eq!(analytics.successful_tasks, 1);
+
+    client.slash_bond(&agent_id, &10);
+    let record = client.get_agent(&agent_id).unwrap();
+    assert_eq!(record.bond_amount, DEFAULT_MIN_BOND_STROOPS - 10);
+    let _ = env;
+}
+
+#[test]
+fn coordinator_entry_points_revert_without_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(AgentRegistryContract, ());
+    let client = AgentRegistryContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    let coordinator = Address::generate(&env);
+    let agent_id = Symbol::new(&env, "coord_agent");
+    let owner = Address::generate(&env);
+    client.initialize(&admin);
+    client.register_agent(&make_record(&env, "coord_agent", "research", owner));
+    client.set_coordinator(&coordinator);
+
+    env.set_auths(&[]);
+    assert!(client
+        .try_record_task_completion(&agent_id, &true, &120, &500)
+        .is_err());
+    assert!(client.try_slash_bond(&agent_id, &10).is_err());
 }

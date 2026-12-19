@@ -572,3 +572,27 @@ pub struct ReputationUpdatedEvent {
     /// Cumulative failed task count after this update.
     pub tasks_failed: u32,
 }
+
+/// Emitted when the admin sets the authorized coordinator address.
+///
+/// topic: `("registry", "coord_upd")`
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoordinatorUpdatedEvent {
+    /// Previous coordinator address; `None` on first assignment.
+    pub old_coordinator: Option<Address>,
+    /// Newly authorized coordinator address.
+    pub new_coordinator: Address,
+    /// Ledger sequence of the change.
+    pub ledger: u32,
+}
+
+/// Emitted once per successfully registered agent in a batch registration.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchRegisteredEvent {
+    pub agent_id: Symbol,
+    pub owner: Address,
+    pub capability: Symbol,
+    pub price_stroops: i128,
+}

@@ -4,7 +4,7 @@ use soroban_sdk::{contracttype, Address, Symbol};
 
 /// Lifecycle state of an escrow record.
 #[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EscrowState {
     /// Funds are locked; waiting for task completion or timeout.
     Active,
@@ -12,34 +12,58 @@ pub enum EscrowState {
     Released,
     /// A dispute was raised; funds are held pending resolution.
     Disputed,
-    /// Timeout elapsed with no release or dispute; funds returned to coordinator.
+    /// Timeout elapsed with no release or dispute; funds returned to submitter.
     Expired,
 }
 
-/// A single escrow record stored in Temporary storage.
+/// Status of an escrow record.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EscrowStatus {
+    /// Funds are locked and awaiting settlement.
+    Locked,
+    /// Funds have been released to the agent.
+    Released,
+    /// Funds have been refunded to the submitter.
+    Refunded,
+}
+
+/// Escrow record for one (task_id, node_id) pair.
+///
+/// The legacy single-node API (`lock`/`release`/`refund_legacy`) stores its
+/// records under the `node_id` symbol `main`, so both API families share this
+/// shape.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EscrowRecord {
-    /// Task identifier (matches task_store).
-    pub task_id: Symbol,
-    /// Address that created the escrow and will receive funds on expiry.
-    pub coordinator: Address,
-    /// Agent performing the task; receives funds on release.
-    pub agent: Address,
-    /// Amount locked in escrow, in stroops.
+    /// Amount locked (in stroops).
     pub amount: i128,
-    /// Ledger sequence at which the escrow auto-expires if not released or disputed.
-    pub timeout_ledger: u32,
-    /// Current lifecycle state.
-    pub state: EscrowState,
-    /// When disputed: the earliest ledger at which dispute_resolution may act.
-    pub dispute_hold_until: Option<u32>,
+    /// Address of the submitter (receives refunds).
+    pub submitter: Address,
+    /// Address of the agent (receives release payments).
+    pub agent: Address,
+    /// Ledger timestamp at which this escrow was locked.
+    pub locked_at: u64,
+    /// Ledger sequence at which this escrow was locked.
+    pub lock_ledger: u32,
+    /// Ledger timestamp after which this escrow auto-refunds.
+    pub expires_at: u64,
+    /// Current lifecycle status.
+    pub status: EscrowStatus,
 }
 
-// ─── Event types ─────────────────────────────────────────────────────────────
+/// Detected when settlement is attempted within the two-ledger lock window.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlashLoanAttemptDetected {
+    pub escrow_id: (Symbol, Symbol),
+    pub lock_ledger: u32,
+    pub attempted_release_ledger: u32,
+}
+
+// ─── Event payloads ──────────────────────────────────────────────────────────
 
 /// Emitted by `create_escrow`.
-/// topic: `("escrow", "created")`
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct EscrowCreatedEvent {
@@ -51,7 +75,6 @@ pub struct EscrowCreatedEvent {
 }
 
 /// Emitted by `release_escrow`.
-/// topic: `("escrow", "released")`
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct EscrowReleasedEvent {
@@ -61,7 +84,6 @@ pub struct EscrowReleasedEvent {
 }
 
 /// Emitted by `dispute_escrow`.
-/// topic: `("escrow", "disputed")`
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct EscrowDisputedEvent {
@@ -71,11 +93,76 @@ pub struct EscrowDisputedEvent {
 }
 
 /// Emitted by `expire_escrow`.
-/// topic: `("escrow", "expired")`
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct EscrowExpiredEvent {
     pub task_id: Symbol,
     pub coordinator: Address,
     pub amount: i128,
+}
+
+/// Emitted by `lock` (legacy single-node API).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FundsLockedEvent {
+    pub task_id: Symbol,
+    pub submitter: Address,
+    pub amount: i128,
+}
+
+/// Emitted by `release` (legacy single-node API).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FundsReleasedEvent {
+    pub task_id: Symbol,
+    pub agent: Address,
+    pub amount: i128,
+}
+
+/// Emitted by `refund_legacy` (legacy single-node API).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FundsRefundedEvent {
+    pub task_id: Symbol,
+    pub submitter: Address,
+    pub amount: i128,
+}
+
+/// Emitted by `pause`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseActivatedEvent {
+    pub caller: Address,
+}
+
+/// Emitted by `unpause`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PauseLiftedEvent {
+    pub caller: Address,
+}
+
+/// Emitted when a platform fee is collected on release.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlatformFeeCollectedEvent {
+    pub task_id: Symbol,
+    pub agent_id: Address,
+    pub fee_amount: i128,
+    pub treasury_address: Address,
+    pub ledger: u32,
+}
+
+/// Emitted when the authorized coordinator address is set or rotated.
+///
+/// topic: `("escrow", "coord_upd")`
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoordinatorUpdatedEvent {
+    /// Previous coordinator address; equals the new one on first assignment.
+    pub old_coordinator: Address,
+    /// Newly authorized coordinator address.
+    pub new_coordinator: Address,
+    /// Ledger sequence of the change.
+    pub ledger: u32,
 }

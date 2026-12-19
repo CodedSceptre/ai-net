@@ -1,4 +1,7 @@
 #![no_std]
+// Tuple-topic `events().publish` calls keep the historical event ABI; SDK 22
+// deprecates the raw publish method in favour of `#[contractevent]`.
+#![allow(deprecated)]
 
 //! # Agent Registry Contract
 //!
@@ -52,9 +55,9 @@ pub use upgrade::*;
 
 use events::{
     AdminChangedEvent, AgentDeregisteredEvent, AgentRegisteredEvent, AnalyticsRecordedEvent,
-    ErrorReportedEvent, ErrorResolvedEvent, LeaderboardUpdatedEvent, OperationApproved,
-    OperationCancelled, OperationExecuted, OperationProposed, RegistryInitializedEvent,
-    SlaBonusAwardedEvent, SlaSetEvent, SlaViolationDetectedEvent,
+    CoordinatorUpdatedEvent, ErrorReportedEvent, ErrorResolvedEvent, LeaderboardUpdatedEvent,
+    OperationApproved, OperationCancelled, OperationExecuted, OperationProposed,
+    RegistryInitializedEvent, SlaBonusAwardedEvent, SlaSetEvent, SlaViolationDetectedEvent,
 };
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, BytesN, Env, Map, String, Symbol,
@@ -125,11 +128,6 @@ pub const SLA_BONUS_REPUTATION_BOOST: u32 = 5;
 pub const DEFAULT_PAGE_SIZE: u32 = 20;
 /// Maximum upper bound on page size to guarantee execution within one ledger footprint budget.
 pub const MAX_PAGE_SIZE: u32 = 50;
-
-/// Billing period applied when `create_subscription` is called with `0` (30 days).
-pub const DEFAULT_SUBSCRIPTION_PERIOD_SECS: u64 = 2_592_000;
-/// Minimum accepted subscription billing period (1 hour).
-pub const MIN_SUBSCRIPTION_PERIOD_SECS: u64 = 3_600;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -267,6 +265,8 @@ pub struct StorageConfig {
 #[derive(Clone)]
 pub enum DataKey {
     Admin,
+    /// Authorized coordinator address (issue #1040).
+    Coordinator,
     Paused,
     Agent(Symbol),
     Heartbeat(Symbol),
@@ -607,6 +607,29 @@ fn require_admin(env: &Env) -> Result<Address, Error> {
     Ok(admin)
 }
 
+/// Read the authorized coordinator address, if one has been configured.
+fn read_coordinator(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Coordinator)
+}
+
+/// Authorize the admin, or the configured coordinator once one exists.
+///
+/// Registry entry points that the coordinator contract drives on-chain
+/// (analytics recording, bond slashing, error resolution, and SLA checks)
+/// authorize the stored coordinator address with `require_auth` whenever a
+/// coordinator has been configured; before configuration they keep the
+/// historical admin-only behavior.
+fn require_admin_or_coordinator(env: &Env) -> Result<Address, Error> {
+    let admin: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(Error::NotAdmin)?;
+    let authority = read_coordinator(env).unwrap_or_else(|| admin.clone());
+    authority.require_auth();
+    Ok(admin)
+}
+
 fn internal_slash_bond(env: &Env, agent_id: Symbol, penalty_stroops: i128) -> Result<(), Error> {
     let agent_key = DataKey::Agent(agent_id.clone());
     let mut record: AgentRecord = env
@@ -685,16 +708,6 @@ fn min_bond(env: &Env) -> i128 {
         .instance()
         .get(&DataKey::MinBond)
         .unwrap_or(DEFAULT_MIN_BOND_STROOPS)
-}
-
-/// Prorated refund for cancelling `sub` at `now`: the payment for the unused
-/// remainder of the current billing period, capped at one full period.
-fn prorated_refund(sub: &Subscription, now: u64) -> i128 {
-    if sub.period_secs == 0 || now >= sub.end_time {
-        return 0;
-    }
-    let window = (sub.end_time - now).min(sub.period_secs);
-    sub.payment_amount.saturating_mul(window as i128) / (sub.period_secs as i128)
 }
 
 #[contractimpl]
@@ -1082,6 +1095,34 @@ impl AgentRegistryContract {
     }
 
     // ── Agent freezing ───────────────────────────────────────────────────────
+
+    // ── Coordinator authorization model (issue #1040) ───────────────────────
+
+    /// Store `coordinator` as the authorized coordinator address.
+    ///
+    /// Admin-only; emits a `CoordinatorUpdatedEvent` so indexers can track
+    /// which address may drive coordinator entry points on this registry.
+    pub fn set_coordinator(env: Env, coordinator: Address) -> Result<(), Error> {
+        let admin = require_admin(&env)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::Coordinator, &coordinator);
+        env.events().publish(
+            (symbol_short!("registry"), symbol_short!("coord_upd")),
+            CoordinatorUpdatedEvent {
+                old_coordinator: None,
+                new_coordinator: coordinator.clone(),
+                ledger: env.ledger().sequence(),
+            },
+        );
+        audit::record(&env, &admin, symbol_short!("coordset"), None, 0);
+        Ok(())
+    }
+
+    /// Read the currently authorized coordinator address, if configured.
+    pub fn get_coordinator(env: Env) -> Option<Address> {
+        read_coordinator(&env)
+    }
 
     pub fn freeze_agent(env: Env, agent_id: Symbol) -> Result<(), Error> {
         let admin = require_admin(&env)?;
@@ -2191,10 +2232,6 @@ impl AgentRegistryContract {
             .map(|agent| agent.owner)
     }
 
-    pub fn get_agent_health(
-        env: Env,
-        agent_id: Symbol,
-    ) -> AgentHealth {
     pub fn get_agent_health(env: Env, agent_id: Symbol) -> AgentHealth {
         let exists = env
             .storage()
@@ -2246,7 +2283,7 @@ impl AgentRegistryContract {
     /// If the penalty equals or exceeds the remaining bond the bond becomes 0.
     /// Emits a [`BondSlashed`][events::BondSlashed] event.
     pub fn slash_bond(env: Env, agent_id: Symbol, penalty_stroops: i128) -> Result<(), Error> {
-        let admin = require_admin(&env)?;
+        let admin = require_admin_or_coordinator(&env)?;
 
         let agent_key = DataKey::Agent(agent_id.clone());
         let mut record: AgentRecord = env
@@ -2410,7 +2447,7 @@ impl AgentRegistryContract {
         error_ids: Vec<BytesN<32>>,
         resolution: Resolution,
     ) -> Result<Vec<VoidBatchResult>, Error> {
-        require_admin(&env)?;
+        require_admin_or_coordinator(&env)?;
         let mut results: Vec<VoidBatchResult> = Vec::new(&env);
         let mut entries: Vec<ErrorEntry> = Vec::new(&env);
         let mut all_ok = true;
@@ -2573,15 +2610,6 @@ impl AgentRegistryContract {
         gas_config(&env)
     }
 
-    /// Read current total agent count.
-    /// Return the wallet that owns a registered agent.
-    pub fn get_agent_owner(env: Env, agent_id: Symbol) -> Option<Address> {
-        env.storage()
-            .persistent()
-            .get::<_, AgentRecord>(&DataKey::Agent(agent_id))
-            .map(|record| record.owner)
-    }
-
     /// Record one authenticated heartbeat per UTC hour in a rolling 24-hour window.
     pub fn heartbeat(env: Env, agent_id: Symbol) -> Result<(), Error> {
         require_not_frozen(&env, &agent_id)?;
@@ -2677,20 +2705,29 @@ impl AgentRegistryContract {
         response_time: u32,
         earnings: i128,
     ) -> Result<(), Error> {
-        let key = DataKey::AgentAnalytics(agent_id.clone());
-        let mut analytics: AgentAnalytics =
-            env.storage()
-                .persistent()
-                .get(&key)
-                .unwrap_or(AgentAnalytics {
-                    agent_id: agent_id.clone(),
-                    total_tasks: 0,
-                    successful_tasks: 0,
-                    failed_tasks: 0,
-                    total_earnings: 0,
-                    avg_response_time: 0,
-                    last_updated: env.ledger().sequence() as u64,
-                });
+        require_admin_or_coordinator(&env)?;
+
+        let metrics_key = DataKey::AgentMetrics(agent_id.clone());
+        let mut metrics: AgentMetrics = env
+            .storage()
+            .persistent()
+            .get(&metrics_key)
+            .unwrap_or_else(|| AgentMetrics {
+                agent_id: agent_id.clone(),
+                max_response_time: 0,
+                min_uptime: 0,
+                min_quality_score: 0,
+                sla_created_at: 0,
+                total_checks: 0,
+                violations: 0,
+                last_check_at: 0,
+                total_tasks: 0,
+                successful_tasks: 0,
+                failed_tasks: 0,
+                total_earnings: 0,
+                avg_response_time: 0,
+                last_updated: 0,
+            });
 
         let old_total = metrics.total_tasks;
         metrics.total_tasks += 1;
@@ -2709,9 +2746,9 @@ impl AgentRegistryContract {
                 / metrics.total_tasks) as u32
         };
 
-        analytics.last_updated = env.ledger().sequence() as u64;
-        env.storage().persistent().set(&key, &analytics);
-        extend_ttl_for_existing_key(&env, &key);
+        metrics.last_updated = env.ledger().sequence() as u64;
+        env.storage().persistent().set(&metrics_key, &metrics);
+        extend_ttl_for_existing_key(&env, &metrics_key);
 
         // Store daily snapshot (last 30 days)
         let snapshot_date = env.ledger().sequence() as u64;
@@ -2739,13 +2776,20 @@ impl AgentRegistryContract {
     }
 
     /// Get aggregated analytics for an agent.
-    pub fn get_analytics(env: Env, agent_id: Symbol) -> AgentAnalytics {
-        let key = DataKey::AgentAnalytics(agent_id.clone());
+    pub fn get_analytics(env: Env, agent_id: Symbol) -> AgentMetrics {
+        let key = DataKey::AgentMetrics(agent_id.clone());
         env.storage()
             .persistent()
             .get(&key)
-            .unwrap_or(AgentAnalytics {
+            .unwrap_or_else(|| AgentMetrics {
                 agent_id,
+                max_response_time: 0,
+                min_uptime: 0,
+                min_quality_score: 0,
+                sla_created_at: 0,
+                total_checks: 0,
+                violations: 0,
+                last_check_at: 0,
                 total_tasks: 0,
                 successful_tasks: 0,
                 failed_tasks: 0,
@@ -2887,8 +2931,8 @@ impl AgentRegistryContract {
         metrics.min_quality_score = min_quality_score;
         metrics.sla_created_at = env.ledger().sequence() as u64;
 
-        env.storage().persistent().set(&sla_key, &sla);
-        extend_ttl_for_existing_key(&env, &sla_key);
+        env.storage().persistent().set(&metrics_key, &metrics);
+        extend_ttl_for_existing_key(&env, &metrics_key);
 
         env.events().publish(
             (symbol_short!("registry"), symbol_short!("sla_set")),
@@ -2911,6 +2955,8 @@ impl AgentRegistryContract {
         actual_uptime: u32,
         actual_quality: u32,
     ) -> Result<bool, Error> {
+        require_admin_or_coordinator(&env)?;
+
         let metrics_key = DataKey::AgentMetrics(agent_id.clone());
         let mut metrics: AgentMetrics = env
             .storage()
@@ -3012,8 +3058,8 @@ impl AgentRegistryContract {
             }
         }
 
-        env.storage().persistent().set(&sla_key, &sla);
-        extend_ttl_for_existing_key(&env, &sla_key);
+        env.storage().persistent().set(&metrics_key, &metrics);
+        extend_ttl_for_existing_key(&env, &metrics_key);
 
         Ok(compliant)
     }
@@ -3193,259 +3239,6 @@ impl AgentRegistryContract {
         shared_exit_codes::CommonExitCode::from_raw(raw_code)
     }
 
-    // ── Semantic Version Pinning (issue #1) ───────────────────────────────────
-
-    /// Register a specific semantic version of a capability for an agent.
-    ///
-    /// The calling agent's registered owner must authorise the transaction.
-    /// `version` must be a three-part dot-separated numeric string such as
-    /// `"2.1.0"`; any other format returns [`Error::InvalidCapabilityVersion`].
-    ///
-    /// Re-registering an existing `(agent_id, capability, version)` triple is
-    /// idempotent: the entry is overwritten with `deprecated_at: None` and both
-    /// storage TTLs are extended.
-    pub fn register_capability_version(
-        env: Env,
-        agent_id: Symbol,
-        capability: Symbol,
-        version: String,
-    ) -> Result<(), Error> {
-        // Authorise via the agent's registered owner.
-        let agent_key = DataKey::Agent(agent_id.clone());
-        let record: AgentRecord = env
-            .storage()
-            .persistent()
-            .get(&agent_key)
-            .ok_or(Error::NotFound)?;
-        record.owner.require_auth();
-
-        // Validate semver format: must match \d+\.\d+\.\d+
-        if !validate_semver(&version) {
-            return Err(Error::InvalidCapabilityVersion);
-        }
-
-        // Store the versioned capability.
-        let cap_key = DataKey::VersionedCap(
-            agent_id.clone(),
-            capability.clone(),
-            version.clone(),
-        );
-        let entry = VersionedCapability {
-            agent_id: agent_id.clone(),
-            capability: capability.clone(),
-            version: version.clone(),
-            deprecated_at: None,
-        };
-        env.storage().persistent().set(&cap_key, &entry);
-        extend_ttl_for_existing_key(&env, &cap_key);
-
-        // Maintain the per-capability version index (Vec<String>).
-        let index_key = DataKey::CapVersionIndex(capability.clone());
-        let mut versions: Vec<String> = env
-            .storage()
-            .persistent()
-            .get(&index_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        // Append only if this version is not already in the index.
-        let mut already_indexed = false;
-        for i in 0..versions.len() {
-            if versions.get(i).unwrap() == version {
-                already_indexed = true;
-                break;
-            }
-        }
-        if !already_indexed {
-            versions.push_back(version.clone());
-            env.storage().persistent().set(&index_key, &versions);
-        }
-        extend_ttl_for_existing_key(&env, &index_key);
-
-        Ok(())
-    }
-
-    /// Mark a registered capability version as deprecated.
-    ///
-    /// Sets `deprecated_at` to the current ledger timestamp. Deprecated entries
-    /// remain in storage and are still returned by [`get_capability_versions`]
-    /// but are excluded from [`get_agents_by_capability_version`] results.
-    ///
-    /// Returns [`Error::NotFound`] when the `(agent_id, capability, version)`
-    /// triple has never been registered.
-    pub fn deprecate_capability_version(
-        env: Env,
-        agent_id: Symbol,
-        capability: Symbol,
-        version: String,
-    ) -> Result<(), Error> {
-        // Authorise via the agent's registered owner.
-        let agent_key = DataKey::Agent(agent_id.clone());
-        let record: AgentRecord = env
-            .storage()
-            .persistent()
-            .get(&agent_key)
-            .ok_or(Error::NotFound)?;
-        record.owner.require_auth();
-
-        let cap_key = DataKey::VersionedCap(
-            agent_id.clone(),
-            capability.clone(),
-            version.clone(),
-        );
-        let mut entry: VersionedCapability = env
-            .storage()
-            .persistent()
-            .get(&cap_key)
-            .ok_or(Error::NotFound)?;
-
-        entry.deprecated_at = Some(env.ledger().timestamp());
-        env.storage().persistent().set(&cap_key, &entry);
-        extend_ttl_for_existing_key(&env, &cap_key);
-
-        Ok(())
-    }
-
-    /// Return all non-deprecated versioned capabilities for `capability` whose
-    /// version satisfies `version_range`.
-    ///
-    /// - [`VersionRange::Exact`] — only the exact version string.
-    /// - [`VersionRange::Compatible`] — caret semantics: same MAJOR, any
-    ///   (MINOR, PATCH) ≥ specified.
-    /// - [`VersionRange::PatchOnly`] — tilde semantics: same MAJOR.MINOR, any
-    ///   PATCH ≥ specified.
-    pub fn get_agents_by_capability_version(
-        env: Env,
-        capability: Symbol,
-        version_range: VersionRange,
-    ) -> Vec<VersionedCapability> {
-        let index_key = DataKey::CapVersionIndex(capability.clone());
-        let versions: Vec<String> = env
-            .storage()
-            .persistent()
-            .get(&index_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        // Parse the query version from the range.
-        let query_str = match version_range.clone() {
-            VersionRange::Exact(v) => v,
-            VersionRange::Compatible(v) => v,
-            VersionRange::PatchOnly(v) => v,
-        };
-        let query_parts = match parse_semver_parts(&query_str) {
-            Some(p) => p,
-            None => return Vec::new(&env),
-        };
-
-        let mut results: Vec<VersionedCapability> = Vec::new(&env);
-
-        for i in 0..versions.len() {
-            let ver = versions.get(i).unwrap();
-
-            // Load the entry for this version — iterate over all agent_ids
-            // that may have registered this version.  The CapVersionIndex stores
-            // versions globally per capability, but VersionedCap is keyed by
-            // (agent_id, capability, version).  We scan via a secondary lookup:
-            // load all agents for this capability from CapabilityIndex, then
-            // probe each (agent_id, capability, version) triple.
-            let agent_index_key = DataKey::CapabilityIndex(capability.clone());
-            let agent_ids: Vec<Symbol> = env
-                .storage()
-                .persistent()
-                .get(&agent_index_key)
-                .unwrap_or_else(|| Vec::new(&env));
-
-            for j in 0..agent_ids.len() {
-                let aid = agent_ids.get(j).unwrap();
-                let entry_key = DataKey::VersionedCap(
-                    aid.clone(),
-                    capability.clone(),
-                    ver.clone(),
-                );
-                let entry: VersionedCapability = match env.storage().persistent().get(&entry_key) {
-                    Some(e) => e,
-                    None => continue,
-                };
-
-                // Skip deprecated entries.
-                if entry.deprecated_at.is_some() {
-                    continue;
-                }
-
-                // Check version range.
-                let stored_parts = match parse_semver_parts(&entry.version) {
-                    Some(p) => p,
-                    None => continue,
-                };
-
-                let matches = match version_range.clone() {
-                    VersionRange::Exact(_) => {
-                        stored_parts[0] == query_parts[0]
-                            && stored_parts[1] == query_parts[1]
-                            && stored_parts[2] == query_parts[2]
-                    }
-                    VersionRange::Compatible(_) => {
-                        // Same major; (minor, patch) >= (query_minor, query_patch)
-                        stored_parts[0] == query_parts[0]
-                            && (stored_parts[1] > query_parts[1]
-                                || (stored_parts[1] == query_parts[1]
-                                    && stored_parts[2] >= query_parts[2]))
-                    }
-                    VersionRange::PatchOnly(_) => {
-                        // Same major.minor; patch >= query_patch
-                        stored_parts[0] == query_parts[0]
-                            && stored_parts[1] == query_parts[1]
-                            && stored_parts[2] >= query_parts[2]
-                    }
-                };
-
-                if matches {
-                    results.push_back(entry);
-                }
-            }
-        }
-
-        results
-    }
-
-    /// Return all versioned capabilities registered for `capability`,
-    /// including deprecated ones.
-    pub fn get_capability_versions(
-        env: Env,
-        capability: Symbol,
-    ) -> Vec<VersionedCapability> {
-        let index_key = DataKey::CapVersionIndex(capability.clone());
-        let versions: Vec<String> = env
-            .storage()
-            .persistent()
-            .get(&index_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        let agent_index_key = DataKey::CapabilityIndex(capability.clone());
-        let agent_ids: Vec<Symbol> = env
-            .storage()
-            .persistent()
-            .get(&agent_index_key)
-            .unwrap_or_else(|| Vec::new(&env));
-
-        let mut results: Vec<VersionedCapability> = Vec::new(&env);
-
-        for i in 0..versions.len() {
-            let ver = versions.get(i).unwrap();
-            for j in 0..agent_ids.len() {
-                let aid = agent_ids.get(j).unwrap();
-                let entry_key = DataKey::VersionedCap(
-                    aid.clone(),
-                    capability.clone(),
-                    ver.clone(),
-                );
-                if let Some(entry) = env.storage().persistent().get(&entry_key) {
-                    results.push_back(entry);
-                }
-            }
-        }
-
-        results
-    }
 }
 
 fn get_metadata_u32(

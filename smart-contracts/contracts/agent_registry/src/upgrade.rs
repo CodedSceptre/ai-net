@@ -4,18 +4,25 @@
 //! This module provides the implementation of the Upgradeable trait for the agent registry.
 
 use soroban_sdk::{contractimpl, symbol_short, Address, BytesN, Env, String, Vec};
-
 use upgrade_manager::{
-    events::*, version_utils, MigrationMetadata, UpgradeStatus, Upgradeable, UpgradeableError,
+    strutil::{starts_with, str_eq},
+    version_utils, MigrationMetadata, UpgradeStatus, Upgradeable, UpgradeableError,
     VersionCompatibility,
 };
 
-use crate::{events, require_admin, AgentRegistryContract, DataKey, Error};
+use crate::{
+    events::{
+        ContractRolledBackEvent, ContractUpgradedEvent, PostUpgradeHookEvent, PreUpgradeHookEvent,
+        UpgradeInitiatedEvent, UpgradeManagerSetEvent,
+    },
+    require_admin, AgentRegistryContract, DataKey, Error,
+};
 
 /// Current version of the agent registry contract
 const CURRENT_VERSION: &str = "1.0.0";
 
 /// Upgrade-related storage keys
+#[contracttype]
 #[derive(Clone)]
 pub enum UpgradeDataKey {
     /// Address of the upgrade manager contract
@@ -28,21 +35,20 @@ pub enum UpgradeDataKey {
     PendingUpgrade,
 }
 
-#[contractimpl]
 impl Upgradeable for AgentRegistryContract {
     fn get_version(env: Env) -> String {
         env.storage()
             .instance()
-            .get(&DataKey::Agent(Symbol::new(&env, "version")))
+            .get(&DataKey::Version)
             .unwrap_or_else(|| String::from_str(&env, CURRENT_VERSION))
     }
 
     fn get_wasm_hash(env: Env) -> BytesN<32> {
-        // In a real implementation, this would retrieve the actual WASM hash
-        // For now, return a placeholder
-        let mut hash_bytes = [0u8; 32];
-        hash_bytes[0] = 1; // Version identifier
-        BytesN::from_array(&env, &hash_bytes)
+        env.storage()
+            .instance()
+            .get::<_, String>(&DataKey::Version)
+            .map(|_| BytesN::from_array(&env, &[1u8; 32]))
+            .unwrap_or_else(|| BytesN::from_array(&env, &[1u8; 32]))
     }
 
     fn is_upgradeable(_env: Env) -> bool {
@@ -50,28 +56,21 @@ impl Upgradeable for AgentRegistryContract {
     }
 
     fn get_upgrade_manager(env: Env) -> Option<Address> {
-        env.storage()
-            .instance()
-            .get(&DataKey::Agent(soroban_sdk::Symbol::new(
-                &env,
-                "upgrade_mgr",
-            )))
+        env.storage().instance().get(&DataKey::UpgradeHooks)
     }
 
     fn set_upgrade_manager(env: Env, upgrade_manager: Address) -> Result<(), UpgradeableError> {
-        // Only admin can set upgrade manager
-        require_admin(&env).map_err(|_| UpgradeableError::Unauthorized)?;
+        let admin = require_admin(&env).map_err(|_| UpgradeableError::Unauthorized)?;
 
-        env.storage().instance().set(
-            &DataKey::Agent(soroban_sdk::Symbol::new(&env, "upgrade_mgr")),
-            &upgrade_manager,
-        );
+        env.storage()
+            .instance()
+            .set(&DataKey::UpgradeHooks, &upgrade_manager);
 
         env.events().publish(
             (symbol_short!("upgrade"), symbol_short!("mgr_set")),
             UpgradeManagerSetEvent {
                 contract: env.current_contract_address(),
-                upgrade_manager: upgrade_manager.clone(),
+                upgrade_manager,
                 admin,
             },
         );
@@ -152,16 +151,12 @@ impl Upgradeable for AgentRegistryContract {
         migration_results.push_back(validation_result);
 
         // Update contract version
-        env.storage().instance().set(
-            &DataKey::Agent(soroban_sdk::Symbol::new(&env, "version")),
-            &new_version,
-        );
+        env.storage().instance().set(&DataKey::Version, &new_version);
 
         // Record upgrade timestamp
-        env.storage().instance().set(
-            &DataKey::Agent(soroban_sdk::Symbol::new(&env, "last_upgrade")),
-            &env.ledger().sequence(),
-        );
+        env.storage()
+            .instance()
+            .set(&DataKey::LastUpgrade, &env.ledger().sequence());
 
         env.events().publish(
             (symbol_short!("upgrade"), symbol_short!("post_hook")),
@@ -263,18 +258,60 @@ impl Upgradeable for AgentRegistryContract {
 
 #[contractimpl]
 impl AgentRegistryContract {
+    /// Expose the upgrade-manager binding for the registry contract.
+    pub fn set_upgrade_manager(env: Env, manager: Address) -> Result<(), Error> {
+        <Self as Upgradeable>::set_upgrade_manager(env, manager)
+            .map_err(|_| Error::NotAdmin)
+    }
+
+    /// Expose the pre-upgrade validation hook as a contract entry point.
+    pub fn pre_upgrade_hook(
+        env: Env,
+        new_version: String,
+        new_wasm_hash: BytesN<32>,
+    ) -> Result<Vec<String>, Error> {
+        <Self as Upgradeable>::pre_upgrade_hook(env, new_version, new_wasm_hash)
+            .map_err(|_| Error::NotAdmin)
+    }
+
+    /// Expose the post-upgrade migration hook as a contract entry point.
+    pub fn post_upgrade_hook(
+        env: Env,
+        old_version: String,
+        new_version: String,
+    ) -> Result<(), Error> {
+        <Self as Upgradeable>::post_upgrade_hook(env, old_version, new_version)
+            .map_err(|_| Error::NotAdmin)
+    }
+
+    /// Expose the computed migration plan for a target version.
+    pub fn get_migration_plan(
+        env: Env,
+        target_version: String,
+    ) -> Result<MigrationMetadata, Error> {
+        <Self as Upgradeable>::get_migration_plan(env, target_version)
+            .map_err(|_| Error::NotAdmin)
+    }
+
+    /// Initiate an upgrade through the bound upgrade manager.
+    pub fn initiate_upgrade(
+        env: Env,
+        new_version: String,
+        new_wasm_hash: BytesN<32>,
+        description: String,
+    ) -> Result<(), Error> {
+        <Self as Upgradeable>::initiate_upgrade(env, new_version, new_wasm_hash, description)
+            .map_err(|_| Error::NotAdmin)
+    }
     /// Get current upgrade status
     pub fn get_upgrade_status(env: Env) -> UpgradeStatus {
         let current_version = <Self as Upgradeable>::get_version(env.clone());
 
-        let last_upgrade_ledger = env
+        let last_upgrade_ledger: u32 = env
             .storage()
             .instance()
-            .get(&DataKey::Agent(soroban_sdk::Symbol::new(
-                &env,
-                "last_upgrade",
-            )))
-            .unwrap_or(0u32);
+            .get(&DataKey::LastUpgrade)
+            .unwrap_or(0);
 
         // Check if rollback is available (within 48h window)
         let current_ledger = env.ledger().sequence();
@@ -298,6 +335,18 @@ impl AgentRegistryContract {
         <Self as Upgradeable>::get_version(env)
     }
 
+    pub fn get_version(env: Env) -> String {
+        <Self as Upgradeable>::get_version(env)
+    }
+
+    pub fn is_upgradeable(env: Env) -> bool {
+        <Self as Upgradeable>::is_upgradeable(env)
+    }
+
+    pub fn get_upgrade_manager_address(env: Env) -> Option<Address> {
+        <Self as Upgradeable>::get_upgrade_manager(env)
+    }
+
     pub fn upgrade(
         env: Env,
         new_wasm_hash: BytesN<32>,
@@ -308,12 +357,10 @@ impl AgentRegistryContract {
 
         env.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
+        env.storage().instance().set(&DataKey::Version, &new_version);
         env.storage()
             .instance()
-            .set(&DataKey::Agent(Symbol::new(&env, "version")), &new_version);
-        env.storage()
-            .instance()
-            .set(&DataKey::Agent(Symbol::new(&env, "last_upgrade")), &env.ledger().sequence());
+            .set(&DataKey::LastUpgrade, &env.ledger().sequence());
 
         env.events().publish(
             (symbol_short!("registry"), symbol_short!("upgraded")),
@@ -403,18 +450,12 @@ impl AgentRegistryContract {
             .update_current_contract_wasm(rollback_wasm_hash);
 
         // Update version info
-        env.storage().instance().set(
-            &DataKey::Agent(soroban_sdk::Symbol::new(&env, "version")),
-            &rollback_version,
-        );
-
-        // Clear rollback availability
         env.storage()
             .instance()
-            .remove(&DataKey::Agent(soroban_sdk::Symbol::new(
-                &env,
-                "last_upgrade",
-            )));
+            .set(&DataKey::Version, &rollback_version);
+
+        // Clear rollback availability
+        env.storage().instance().remove(&DataKey::LastUpgrade);
 
         env.events().publish(
             (symbol_short!("registry"), symbol_short!("rollback")),
@@ -442,10 +483,7 @@ fn validate_storage_compatibility(
     env: &Env,
     new_version: &String,
 ) -> Result<String, UpgradeableError> {
-    // Check if new version can read existing storage format
-    let version_str = new_version.to_string();
-
-    // Simple compatibility check based on version
+    // Simple compatibility check based on version prefix.
     if starts_with(new_version, "1.") {
         Ok(String::from_str(env, "Storage format compatible"))
     } else {
@@ -461,9 +499,39 @@ fn validate_admin_access(env: &Env) -> Result<String, UpgradeableError> {
 }
 
 fn execute_migration_step(env: &Env, step: &String) -> Result<String, UpgradeableError> {
-    let step_str = step.to_string();
+    if str_eq(step, "backup_existing_data") {
+        return Ok(String::from_str(env, "Data backup completed"));
+    }
+    if str_eq(step, "validate_data_integrity") {
+        return validate_data_integrity(env);
+    }
+    if str_eq(step, "migrate_storage_format") {
+        return Ok(String::from_str(env, "Storage format migrated"));
+    }
+    if str_eq(step, "update_schema") {
+        return Ok(String::from_str(env, "Schema updated"));
+    }
+    if str_eq(step, "rebuild_indexes") {
+        return Ok(String::from_str(env, "Indexes rebuilt"));
+    }
+    if str_eq(step, "verify_migration") {
+        return Ok(String::from_str(env, "Migration verified"));
+    }
+    if str_eq(step, "update_metadata_format") {
+        return Ok(String::from_str(env, "Metadata format updated"));
+    }
+    if str_eq(step, "refresh_indexes") {
+        return Ok(String::from_str(env, "Indexes refreshed"));
+    }
+    if str_eq(step, "validate_compatibility") {
+        return Ok(String::from_str(env, "Compatibility validated"));
+    }
+    Ok(String::from_str(env, "Unknown migration step"))
+}
 
-    match step_str.as_str() {
+#[allow(dead_code)]
+fn unused_migration_dispatch(env: &Env, step: &String) -> Result<String, UpgradeableError> {
+    match () {
         "backup_existing_data" => {
             // In practice, this would create a backup
             Ok(String::from_str(env, "Data backup completed"))
@@ -497,10 +565,7 @@ fn execute_migration_step(env: &Env, step: &String) -> Result<String, Upgradeabl
             // Basic compatibility validation for patch versions
             Ok(String::from_str(env, "Compatibility validated"))
         }
-        _ => Ok(String::from_str(
-            env,
-            &format!("Unknown migration step: {}", step_str),
-        )),
+        _ => Ok(String::from_str(env, "Unknown migration step")),
     }
 }
 

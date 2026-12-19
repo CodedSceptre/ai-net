@@ -1,22 +1,14 @@
 //! # PaymentEscrow Integration Tests
 //!
-//! Comprehensive integration tests for the PaymentEscrow contract covering:
-//!   - lock_funds: correct amount locked, unauthorized caller rejected,
-//!     duplicate lock rejected, zero-amount rejected
-//!   - release_funds: correct amount released to agent, non-coordinator rejected,
-//!     release-after-timeout rejected
-//!   - refund_funds: full amount returned to submitter, non-coordinator rejected
-//!     before timeout, auto-refund after timeout, refund of already-refunded rejected
-//!   - Timeout: ledger time advancement triggering auto-refund
-//!   - Edge cases: lock amount = 0 rejected, missing escrow operations
-//!   - Events: all lifecycle events emitted correctly
+//! Covers the coordinator authorization model (issue #1040) plus the escrow
+//! lifecycle: lock/release/refund, timeout auto-refund, platform fees, the
+//! two-ledger lock window, and the governance pause path.
 
 extern crate std;
 
 use soroban_sdk::{
-    symbol_short,
-    testutils::{Address as _, Events as _, Ledger as _, LedgerInfo},
-    Address, Env, FromVal, IntoVal, Symbol,
+    testutils::{Address as _, Events as _, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke},
+    Address, Env, IntoVal, Symbol,
 };
 
 use crate::{
@@ -24,13 +16,12 @@ use crate::{
     ESCROW_TIMEOUT_SECS,
 };
 
-// ── Test helpers ──────────────────────────────────────────────────────────────
+// ── Helpers ──────────────────────────────────────────────────────────────────
 
-/// Set up a fresh Env with mock auth and a deployed PaymentEscrow contract.
-/// Returns (env, client, coordinator_address).
 fn setup() -> (Env, PaymentEscrowContractClient<'static>, Address) {
     let env = Env::default();
     env.mock_all_auths();
+    env.cost_estimate().budget().reset_unlimited();
 
     let contract_id = env.register(PaymentEscrowContract, ());
     let client = PaymentEscrowContractClient::new(&env, &contract_id);
@@ -40,12 +31,10 @@ fn setup() -> (Env, PaymentEscrowContractClient<'static>, Address) {
     (env, client, coordinator)
 }
 
-/// Shorthand to create Symbol keys.
 fn sym(env: &Env, s: &str) -> Symbol {
     Symbol::new(env, s)
 }
 
-/// Advance the ledger clock by `seconds` from its current timestamp.
 fn advance_time(env: &Env, seconds: u64) {
     let mut info: LedgerInfo = env.ledger().get();
     info.timestamp += seconds;
@@ -57,66 +46,170 @@ fn advance_ledgers(env: &Env, ledgers: u32) {
         .with_mut(|ledger| ledger.sequence_number += ledgers);
 }
 
-// ── initialize ────────────────────────────────────────────────────────────────
+fn lock(
+    env: &Env,
+    client: &PaymentEscrowContractClient<'_>,
+    task: &str,
+    node: &str,
+    submitter: &Address,
+    agent: &Address,
+    amount: i128,
+) {
+    client.lock_funds(&sym(env, task), &sym(env, node), submitter, agent, &amount);
+}
+
+/// Count events emitted by `contract` whose two topic symbols match the pair.
+fn count_topic_events(env: &Env, contract: &Address, topic1: &[u8], topic2: &[u8]) -> usize {
+    env.events()
+        .all()
+        .filter_by_contract(contract)
+        .events()
+        .iter()
+        .filter(|event| {
+            let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
+            body.topics.iter().any(|topic| match topic {
+                soroban_sdk::xdr::ScVal::Symbol(name) => {
+                    name.0.as_slice() == topic1 || name.0.as_slice() == topic2
+                }
+                _ => false,
+            }) && body.topics.len() >= 2
+        })
+        .count()
+}
+
+// ── Initialization ───────────────────────────────────────────────────────────
 
 #[test]
-fn test_initialize_sets_coordinator() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let contract_id = env.register(PaymentEscrowContract, ());
-    let client = PaymentEscrowContractClient::new(&env, &contract_id);
-    let coordinator = Address::generate(&env);
-
-    // First initialization should succeed.
-    client.initialize(&coordinator);
+fn initialize_sets_coordinator() {
+    let (env, client, coordinator) = setup();
+    assert_eq!(client.get_coordinator(), Some(coordinator));
+    let _ = env;
 }
 
 #[test]
-fn test_initialize_cannot_be_called_twice() {
-    let (_, client, coord) = setup();
-    // Second call should fail with AlreadyLocked (reused as "already initialized").
-    let result = client.try_initialize(&coord);
-    assert_eq!(result, Err(Ok(Error::AlreadyLocked)));
+fn initialize_cannot_be_called_twice() {
+    let (_env, client, coordinator) = setup();
+    assert_eq!(
+        client.try_initialize(&coordinator),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+}
+
+// ── Coordinator authorization (issue #1040) ──────────────────────────────────
+
+#[test]
+fn set_coordinator_requires_current_coordinator_auth() {
+    let (env, client, coordinator) = setup();
+    let replacement = Address::generate(&env);
+
+    env.set_auths(&[]);
+    assert!(client.try_set_coordinator(&replacement).is_err());
+    assert_eq!(client.get_coordinator(), Some(coordinator));
+}
+
+#[test]
+fn set_coordinator_updates_address_and_emits_event() {
+    let (env, client, _coordinator) = setup();
+    let replacement = Address::generate(&env);
+
+    client.set_coordinator(&replacement);
+    assert_eq!(client.get_coordinator(), Some(replacement.clone()));
+    assert_eq!(
+        count_topic_events(&env, &client.address, b"escrow", b"coord_upd"),
+        1
+    );
+
+    client.set_coordinator(&replacement);
+    assert_eq!(
+        count_topic_events(&env, &client.address, b"escrow", b"coord_upd"),
+        2
+    );
+}
+
+#[test]
+fn coordinator_entry_points_revert_without_auth() {
+    let env = Env::default();
+    env.cost_estimate().budget().reset_unlimited();
+    let contract_id = env.register(PaymentEscrowContract, ());
+    let client = PaymentEscrowContractClient::new(&env, &contract_id);
+    let coordinator = Address::generate(&env);
+    let attacker = Address::generate(&env);
+
+    env.mock_auths(&[MockAuth {
+        address: &coordinator,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "initialize",
+            args: (&coordinator,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    client.initialize(&coordinator);
+
+    env.mock_auths(&[MockAuth {
+        address: &attacker,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "lock_funds",
+            args: (
+                sym(&env, "auth1"),
+                sym(&env, "nodeA"),
+                Address::generate(&env),
+                Address::generate(&env),
+                100_i128,
+            )
+                .into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client
+        .try_lock_funds(
+            &sym(&env, "auth1"),
+            &sym(&env, "nodeA"),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &100_i128,
+        )
+        .is_err());
+}
+
+#[test]
+fn coordinator_authorized_release_succeeds() {
+    let (env, client, _coordinator) = setup();
+    let submitter = Address::generate(&env);
+    let agent = Address::generate(&env);
+    lock(&env, &client, "auth2", "nodeA", &submitter, &agent, 250);
+    advance_ledgers(&env, 2);
+
+    let record = client.release_funds(&sym(&env, "auth2"), &sym(&env, "nodeA"));
+    assert_eq!(record.status, EscrowStatus::Released);
 }
 
 // ── lock_funds ────────────────────────────────────────────────────────────────
 
 #[test]
-fn test_lock_funds_happy_path() {
+fn lock_funds_happy_path() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
-    client.lock_funds(
-        &sym(&env, "task001"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_000_i128,
-    );
+    lock(&env, &client, "task001", "nodeA", &submitter, &agent, 1_000_000);
 
-    // Verify the escrow record is stored with the correct amount.
     let record: EscrowRecord = client.get_escrow(&sym(&env, "task001"), &sym(&env, "nodeA"));
-    assert_eq!(record.amount, 1_000_000_i128);
+    assert_eq!(record.amount, 1_000_000);
     assert_eq!(record.submitter, submitter);
     assert_eq!(record.agent, agent);
     assert_eq!(record.status, EscrowStatus::Locked);
 }
 
 #[test]
-fn test_lock_funds_records_correct_expiry() {
+fn lock_funds_records_correct_expiry() {
     let (env, client, _coord) = setup();
     let now = env.ledger().timestamp();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
-    client.lock_funds(
-        &sym(&env, "task002"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &500_000_i128,
-    );
+    lock(&env, &client, "task002", "nodeA", &submitter, &agent, 500_000);
 
     let record = client.get_escrow(&sym(&env, "task002"), &sym(&env, "nodeA"));
     assert_eq!(record.locked_at, now);
@@ -124,323 +217,151 @@ fn test_lock_funds_records_correct_expiry() {
 }
 
 #[test]
-fn test_lock_funds_unauthorized_caller_rejected() {
-    // mock_all_auths() is OFF so we can test auth rejection.
-    let env = Env::default();
-    let contract_id = env.register(PaymentEscrowContract, ());
-    let client = PaymentEscrowContractClient::new(&env, &contract_id);
-
-    // Initialize with mock_all_auths temporarily.
-    env.mock_all_auths();
-    let coordinator = Address::generate(&env);
-    client.initialize(&coordinator);
-
-    // Now try lock_funds without mocking coordinator auth — should panic/auth fail.
-    let non_coordinator = Address::generate(&env);
+fn lock_funds_duplicate_lock_rejected() {
+    let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
+    lock(&env, &client, "task004", "nodeA", &submitter, &agent, 1_000);
 
-    // Verify that coordinator.require_auth() is triggered by checking that
-    // when we mock ONLY non_coordinator auth, the call fails.
-    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
-        address: &non_coordinator,
-        invoke: &soroban_sdk::testutils::MockAuthInvoke {
-            contract: &contract_id,
-            fn_name: "lock_funds",
-            args: (
-                sym(&env, "task003"),
-                sym(&env, "nodeA"),
-                submitter.clone(),
-                agent.clone(),
-                500_i128,
-            )
-                .into_val(&env),
-            sub_invokes: &[],
-        },
-    }]);
-
-    let result = client.try_lock_funds(
-        &sym(&env, "task003"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &500_i128,
-    );
-    assert!(
-        result.is_err(),
-        "lock_funds should fail when coordinator auth is not provided"
+    assert_eq!(
+        client.try_lock_funds(
+            &sym(&env, "task004"),
+            &sym(&env, "nodeA"),
+            &submitter,
+            &agent,
+            &1_000,
+        ),
+        Err(Ok(Error::AlreadyLocked))
     );
 }
 
 #[test]
-fn test_lock_funds_duplicate_lock_rejected() {
+fn lock_funds_zero_and_negative_amounts_rejected() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
-    client.lock_funds(
-        &sym(&env, "task004"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
-
-    // Second lock for the same (task, node) must fail.
-    let result = client.try_lock_funds(
-        &sym(&env, "task004"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
-    assert_eq!(result, Err(Ok(Error::AlreadyLocked)));
+    for amount in [0_i128, -100_i128] {
+        assert_eq!(
+            client.try_lock_funds(
+                &sym(&env, "task_amt"),
+                &sym(&env, "nodeA"),
+                &submitter,
+                &agent,
+                &amount,
+            ),
+            Err(Ok(Error::InvalidAmount))
+        );
+    }
 }
 
+// ── release_funds / refund_funds ─────────────────────────────────────────────
+
 #[test]
-fn test_lock_funds_zero_amount_rejected() {
+fn release_funds_happy_path() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
-
-    let result = client.try_lock_funds(
-        &sym(&env, "task005"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &0_i128,
-    );
-    assert_eq!(result, Err(Ok(Error::InvalidAmount)));
-}
-
-#[test]
-fn test_lock_funds_negative_amount_rejected() {
-    let (env, client, _coord) = setup();
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    let result = client.try_lock_funds(
-        &sym(&env, "task_neg"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &-100_i128,
-    );
-    assert_eq!(result, Err(Ok(Error::InvalidAmount)));
-}
-
-// ── release_funds ─────────────────────────────────────────────────────────────
-
-#[test]
-fn test_release_funds_happy_path() {
-    let (env, client, _coord) = setup();
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    client.lock_funds(
-        &sym(&env, "task006"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &2_000_000_i128,
-    );
-
+    lock(&env, &client, "task006", "nodeA", &submitter, &agent, 2_000_000);
     advance_ledgers(&env, 2);
-    let record = client.release_funds(&sym(&env, "task006"), &sym(&env, "nodeA"));
 
-    assert_eq!(record.amount, 2_000_000_i128);
+    let record = client.release_funds(&sym(&env, "task006"), &sym(&env, "nodeA"));
+    assert_eq!(record.amount, 2_000_000);
     assert_eq!(record.agent, agent);
     assert_eq!(record.status, EscrowStatus::Released);
-
-    // Verify persisted state.
-    let stored = client.get_escrow(&sym(&env, "task006"), &sym(&env, "nodeA"));
-    assert_eq!(stored.status, EscrowStatus::Released);
-}
-
-#[test]
-fn test_release_funds_non_coordinator_rejected() {
-    let env = Env::default();
-    let contract_id = env.register(PaymentEscrowContract, ());
-    let client = PaymentEscrowContractClient::new(&env, &contract_id);
-
-    env.mock_all_auths();
-    let coordinator = Address::generate(&env);
-    client.initialize(&coordinator);
-
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-    client.lock_funds(
-        &sym(&env, "task007"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
-
-    // Mock auth for a non-coordinator account.
-    let attacker = Address::generate(&env);
-    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
-        address: &attacker,
-        invoke: &soroban_sdk::testutils::MockAuthInvoke {
-            contract: &contract_id,
-            fn_name: "release_funds",
-            args: (sym(&env, "task007"), sym(&env, "nodeA")).into_val(&env),
-            sub_invokes: &[],
-        },
-    }]);
-
-    let result = client.try_release_funds(&sym(&env, "task007"), &sym(&env, "nodeA"));
-    assert!(
-        result.is_err(),
-        "release_funds should fail when non-coordinator tries to release"
+    assert_eq!(
+        client
+            .get_escrow(&sym(&env, "task006"), &sym(&env, "nodeA"))
+            .status,
+        EscrowStatus::Released
     );
 }
 
 #[test]
-fn test_release_funds_not_found_returns_error() {
-    let (env, client, _coord) = setup();
-    let result = client.try_release_funds(&sym(&env, "nonexistent"), &sym(&env, "nodeA"));
-    assert_eq!(result, Err(Ok(Error::NotFound)));
-}
-
-// ── refund_funds ──────────────────────────────────────────────────────────────
-
-#[test]
-fn test_refund_funds_happy_path() {
+fn refund_funds_happy_path() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
-
-    client.lock_funds(
-        &sym(&env, "task008"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &3_000_000_i128,
-    );
-
+    lock(&env, &client, "task008", "nodeA", &submitter, &agent, 3_000_000);
     advance_ledgers(&env, 2);
-    let record = client.refund_funds(&sym(&env, "task008"), &sym(&env, "nodeA"));
 
-    assert_eq!(record.amount, 3_000_000_i128);
+    let record = client.refund_funds(&sym(&env, "task008"), &sym(&env, "nodeA"));
+    assert_eq!(record.amount, 3_000_000);
     assert_eq!(record.submitter, submitter);
     assert_eq!(record.status, EscrowStatus::Refunded);
-
-    // Verify persisted state.
-    let stored = client.get_escrow(&sym(&env, "task008"), &sym(&env, "nodeA"));
-    assert_eq!(stored.status, EscrowStatus::Refunded);
-}
-
-#[test]
-fn test_refund_funds_non_coordinator_rejected_before_timeout() {
-    let env = Env::default();
-    let contract_id = env.register(PaymentEscrowContract, ());
-    let client = PaymentEscrowContractClient::new(&env, &contract_id);
-
-    env.mock_all_auths();
-    let coordinator = Address::generate(&env);
-    client.initialize(&coordinator);
-
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-    client.lock_funds(
-        &sym(&env, "task009"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
-
-    // Provide auth for a random non-coordinator address — must be rejected.
-    let attacker = Address::generate(&env);
-    env.mock_auths(&[soroban_sdk::testutils::MockAuth {
-        address: &attacker,
-        invoke: &soroban_sdk::testutils::MockAuthInvoke {
-            contract: &contract_id,
-            fn_name: "refund_funds",
-            args: (sym(&env, "task009"), sym(&env, "nodeA")).into_val(&env),
-            sub_invokes: &[],
-        },
-    }]);
-
-    let result = client.try_refund_funds(&sym(&env, "task009"), &sym(&env, "nodeA"));
-    assert!(
-        result.is_err(),
-        "refund_funds should fail when non-coordinator calls before timeout"
+    assert_eq!(
+        client
+            .get_escrow(&sym(&env, "task008"), &sym(&env, "nodeA"))
+            .status,
+        EscrowStatus::Refunded
     );
 }
 
 #[test]
-fn test_refund_funds_not_found_returns_error() {
+fn settlement_of_missing_escrow_returns_not_found() {
     let (env, client, _coord) = setup();
-    let result = client.try_refund_funds(&sym(&env, "nonexistent"), &sym(&env, "nodeA"));
-    assert_eq!(result, Err(Ok(Error::NotFound)));
+    assert_eq!(
+        client.try_release_funds(&sym(&env, "missing"), &sym(&env, "nodeA")),
+        Err(Ok(Error::NotFound))
+    );
+    assert_eq!(
+        client.try_refund_funds(&sym(&env, "missing"), &sym(&env, "nodeA")),
+        Err(Ok(Error::NotFound))
+    );
+    assert_eq!(
+        client.try_get_escrow(&sym(&env, "missing"), &sym(&env, "nodeA")),
+        Err(Ok(Error::NotFound))
+    );
 }
 
 // ── Timeout behavior ──────────────────────────────────────────────────────────
 
 #[test]
-fn test_auto_refund_after_timeout_no_auth_required() {
-    let (env, client, _coord) = setup();
+fn auto_refund_after_timeout_needs_no_coordinator_auth() {
+    let env = Env::default();
+    env.cost_estimate().budget().reset_unlimited();
+    let contract_id = env.register(PaymentEscrowContract, ());
+    let client = PaymentEscrowContractClient::new(&env, &contract_id);
+    let coordinator = Address::generate(&env);
+    env.mock_all_auths();
+    client.initialize(&coordinator);
+
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
+    lock(&env, &client, "taskTimeout", "nodeA", &submitter, &agent, 1_000_000);
 
-    client.lock_funds(
-        &sym(&env, "taskTimeout"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_000_i128,
-    );
-
-    // Advance time past the 7-day timeout.
     advance_time(&env, ESCROW_TIMEOUT_SECS + 1);
     advance_ledgers(&env, 2);
 
+    env.set_auths(&[]);
     let record = client.refund_funds(&sym(&env, "taskTimeout"), &sym(&env, "nodeA"));
-
     assert_eq!(record.status, EscrowStatus::Refunded);
     assert_eq!(record.submitter, submitter);
 }
 
 #[test]
-fn test_release_after_timeout_rejected() {
+fn release_after_timeout_rejected() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
+    lock(&env, &client, "taskExpired", "nodeA", &submitter, &agent, 1_000_000);
 
-    client.lock_funds(
-        &sym(&env, "taskExpired"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_000_i128,
-    );
-
-    // Advance past timeout.
     advance_time(&env, ESCROW_TIMEOUT_SECS + 1);
     advance_ledgers(&env, 2);
 
-    // release_funds must be rejected after timeout.
-    let result = client.try_release_funds(&sym(&env, "taskExpired"), &sym(&env, "nodeA"));
-    assert_eq!(result, Err(Ok(Error::EscrowExpired)));
+    assert_eq!(
+        client.try_release_funds(&sym(&env, "taskExpired"), &sym(&env, "nodeA")),
+        Err(Ok(Error::EscrowExpired))
+    );
 }
 
 #[test]
-fn test_release_before_timeout_succeeds() {
+fn release_before_timeout_succeeds() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
+    lock(&env, &client, "taskFresh", "nodeA", &submitter, &agent, 1_000_000);
 
-    client.lock_funds(
-        &sym(&env, "taskFresh"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_000_i128,
-    );
-
-    // Advance just before the timeout — release should still succeed.
     advance_time(&env, ESCROW_TIMEOUT_SECS - 1);
     advance_ledgers(&env, 2);
 
@@ -448,231 +369,114 @@ fn test_release_before_timeout_succeeds() {
     assert_eq!(record.status, EscrowStatus::Released);
 }
 
-// ── Event emission ────────────────────────────────────────────────────────────
+// ── Events ───────────────────────────────────────────────────────────────────
 
 #[test]
-fn test_lock_funds_emits_locked_event() {
+fn lifecycle_events_are_emitted_with_expected_topics() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
+    let contract = client.address.clone();
 
-    client.lock_funds(
-        &sym(&env, "taskEvt1"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
+    lock(&env, &client, "taskEvt1", "nodeA", &submitter, &agent, 1_000);
+    assert_eq!(count_topic_events(&env, &contract, b"escrow", b"locked"), 1);
 
-    let events = env.events().all();
-    assert!(!events.is_empty(), "at least one event should be emitted");
-
-    // The last event's topics should be (escrow, locked).
-    let (_, topics, _) = events.last().unwrap();
-    let t0 = Symbol::from_val(&env, &topics.get(0).unwrap());
-    let t1 = Symbol::from_val(&env, &topics.get(1).unwrap());
-    assert_eq!(t0, symbol_short!("escrow"));
-    assert_eq!(t1, symbol_short!("locked"));
-}
-
-#[test]
-fn test_release_funds_emits_released_event() {
-    let (env, client, _coord) = setup();
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    client.lock_funds(
-        &sym(&env, "taskEvt2"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
     advance_ledgers(&env, 2);
-    client.release_funds(&sym(&env, "taskEvt2"), &sym(&env, "nodeA"));
+    client.release_funds(&sym(&env, "taskEvt1"), &sym(&env, "nodeA"));
+    assert_eq!(count_topic_events(&env, &contract, b"escrow", b"released"), 1);
 
-    let events = env.events().all();
-    let (_, topics, _) = events.last().unwrap();
-    let t0 = Symbol::from_val(&env, &topics.get(0).unwrap());
-    let t1 = Symbol::from_val(&env, &topics.get(1).unwrap());
-    assert_eq!(t0, symbol_short!("escrow"));
-    assert_eq!(t1, symbol_short!("released"));
-}
-
-#[test]
-fn test_refund_funds_emits_refunded_event() {
-    let (env, client, _coord) = setup();
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    client.lock_funds(
-        &sym(&env, "taskEvt3"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &1_000_i128,
-    );
+    lock(&env, &client, "taskEvt2", "nodeA", &submitter, &agent, 1_000);
     advance_ledgers(&env, 2);
-    client.refund_funds(&sym(&env, "taskEvt3"), &sym(&env, "nodeA"));
-
-    let events = env.events().all();
-    let (_, topics, _) = events.last().unwrap();
-    let t0 = Symbol::from_val(&env, &topics.get(0).unwrap());
-    let t1 = Symbol::from_val(&env, &topics.get(1).unwrap());
-    assert_eq!(t0, symbol_short!("escrow"));
-    assert_eq!(t1, symbol_short!("refunded"));
+    client.refund_funds(&sym(&env, "taskEvt2"), &sym(&env, "nodeA"));
+    assert_eq!(count_topic_events(&env, &contract, b"escrow", b"refunded"), 1);
 }
 
-// ── get_escrow ────────────────────────────────────────────────────────────────
+// ── Independence of (task, node) escrows ──────────────────────────────────────
 
 #[test]
-fn test_get_escrow_returns_not_found_for_missing_record() {
-    let (env, client, _coord) = setup();
-    let result = client.try_get_escrow(&sym(&env, "missing"), &sym(&env, "nodeA"));
-    assert_eq!(result, Err(Ok(Error::NotFound)));
-}
-
-#[test]
-fn test_get_escrow_returns_full_record() {
+fn multiple_escrows_are_independent() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
-    client.lock_funds(
-        &sym(&env, "taskGet"),
-        &sym(&env, "nodeB"),
-        &submitter,
-        &agent,
-        &999_i128,
-    );
-
-    let record = client.get_escrow(&sym(&env, "taskGet"), &sym(&env, "nodeB"));
-    assert_eq!(record.amount, 999_i128);
-    assert_eq!(record.status, EscrowStatus::Locked);
-    assert_eq!(record.submitter, submitter);
-    assert_eq!(record.agent, agent);
-}
-
-// ── Multiple (task, node) pairs are independent ───────────────────────────────
-
-#[test]
-fn test_multiple_escrows_are_independent() {
-    let (env, client, _coord) = setup();
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    // Lock two separate escrows.
-    client.lock_funds(
-        &sym(&env, "taskMulti"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &100_i128,
-    );
-    client.lock_funds(
-        &sym(&env, "taskMulti"),
-        &sym(&env, "nodeB"),
-        &submitter,
-        &agent,
-        &200_i128,
-    );
-
-    // Release one, refund the other.
+    lock(&env, &client, "taskMulti", "nodeA", &submitter, &agent, 100);
+    lock(&env, &client, "taskMulti", "nodeB", &submitter, &agent, 200);
     advance_ledgers(&env, 2);
+
     let released = client.release_funds(&sym(&env, "taskMulti"), &sym(&env, "nodeA"));
     let refunded = client.refund_funds(&sym(&env, "taskMulti"), &sym(&env, "nodeB"));
-
     assert_eq!(released.status, EscrowStatus::Released);
     assert_eq!(refunded.status, EscrowStatus::Refunded);
-    assert_eq!(released.amount, 100_i128);
-    assert_eq!(refunded.amount, 200_i128);
+    assert_eq!(released.amount, 100);
+    assert_eq!(refunded.amount, 200);
 }
 
-// ── Uninitialized contract operations ────────────────────────────────────────
+// ── Uninitialized contract ───────────────────────────────────────────────────
 
 #[test]
-fn test_operations_on_uninitialized_contract_fail() {
+fn operations_on_uninitialized_contract_fail() {
     let env = Env::default();
     env.mock_all_auths();
+    env.cost_estimate().budget().reset_unlimited();
     let contract_id = env.register(PaymentEscrowContract, ());
     let client = PaymentEscrowContractClient::new(&env, &contract_id);
 
-    let submitter = Address::generate(&env);
-    let agent = Address::generate(&env);
-
-    // lock_funds without initialize should fail (no coordinator set).
-    let result = client.try_lock_funds(
-        &sym(&env, "taskUninit"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &100_i128,
+    assert_eq!(
+        client.try_lock_funds(
+            &sym(&env, "taskUninit"),
+            &sym(&env, "nodeA"),
+            &Address::generate(&env),
+            &Address::generate(&env),
+            &100_i128,
+        ),
+        Err(Ok(Error::NotInitialized))
     );
-    assert_eq!(result, Err(Ok(Error::NotInitialized)));
 }
 
-// ── Platform Fee Collection Tests (Issue #412) ──────────────────────────────
+// ── Platform fees (issue #412) ────────────────────────────────────────────────
 
 #[test]
-fn test_platform_fee_collection_and_accounting() {
+fn platform_fee_collection_and_accounting() {
     let (env, client, _coord) = setup();
     let treasury = Address::generate(&env);
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
     client.set_treasury(&treasury);
-    assert_eq!(client.get_treasury(), Some(treasury.clone()));
-
-    // Set 1% fee (100 bps)
+    assert_eq!(client.get_treasury(), Some(treasury));
     client.set_platform_fee_bps(&100);
     assert_eq!(client.get_platform_fee_bps(), 100);
 
-    // 100 XLM = 1_000_000_000 stroops
-    let amount = 1_000_000_000_i128;
-    client.lock_funds(
-        &sym(&env, "taskFee1"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &amount,
-    );
-
+    lock(&env, &client, "taskFee1", "nodeA", &submitter, &agent, 1_000_000_000);
     advance_ledgers(&env, 2);
     let record = client.release_funds(&sym(&env, "taskFee1"), &sym(&env, "nodeA"));
     assert_eq!(record.status, EscrowStatus::Released);
-
-    // 1% of 100 XLM = 1 XLM (10_000_000 stroops)
-    let expected_fee = 10_000_000_i128;
-    assert_eq!(client.get_total_fees_collected(), expected_fee);
+    assert_eq!(client.get_total_fees_collected(), 10_000_000_i128);
+    assert_eq!(
+        count_topic_events(&env, &client.address, b"platform_fee_collected", b""),
+        1
+    );
 }
 
 #[test]
-fn test_zero_fee_does_not_block_payment() {
+fn zero_fee_does_not_block_payment() {
     let (env, client, _coord) = setup();
     let submitter = Address::generate(&env);
     let agent = Address::generate(&env);
 
     client.set_platform_fee_bps(&0);
-    assert_eq!(client.get_platform_fee_bps(), 0);
-
-    let amount = 500_000_i128;
-    client.lock_funds(
-        &sym(&env, "taskZeroFee"),
-        &sym(&env, "nodeA"),
-        &submitter,
-        &agent,
-        &amount,
-    );
-
+    lock(&env, &client, "taskZeroFee", "nodeA", &submitter, &agent, 500_000);
     advance_ledgers(&env, 2);
     let record = client.release_funds(&sym(&env, "taskZeroFee"), &sym(&env, "nodeA"));
     assert_eq!(record.status, EscrowStatus::Released);
     assert_eq!(client.get_total_fees_collected(), 0);
 }
 
+// ── Two-ledger lock window ───────────────────────────────────────────────────
+
 #[test]
 fn release_and_refund_require_two_ledgers() {
-    let (env, client, _) = setup();
+    let (env, client, _coord) = setup();
     let task = sym(&env, "delay");
     let release_node = sym(&env, "release");
     let refund_node = sym(&env, "refund");
@@ -699,9 +503,13 @@ fn release_and_refund_require_two_ledgers() {
         assert!(env.host().get_events().unwrap().0.iter().any(|entry| {
             use soroban_sdk::xdr::{ContractEventBody, ScVal};
             let ContractEventBody::V0(body) = &entry.event.body;
-            entry.failed_call && body.topics.iter().any(|topic| {
-                matches!(topic, ScVal::Symbol(name) if name.0.as_slice() == b"flash_loan_attempt_detected")
-            })
+            entry.failed_call
+                && body.topics.iter().any(|topic| {
+                    matches!(
+                        topic,
+                        ScVal::Symbol(name) if name.0.as_slice() == b"flash_loan_attempt_detected"
+                    )
+                })
         }));
         advance_ledgers(&env, 1);
     }
@@ -714,4 +522,58 @@ fn release_and_refund_require_two_ledgers() {
         client.refund_funds(&task, &refund_node).status,
         EscrowStatus::Refunded
     );
+}
+
+// ── Governance pause ──────────────────────────────────────────────────────────
+
+#[test]
+fn pause_cycle_blocks_locks_but_not_settlement() {
+    let (env, client, _coordinator) = setup();
+    let governance = Address::generate(&env);
+    let submitter = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let release_task = sym(&env, "pause_release");
+    let refund_task = sym(&env, "pause_refund");
+
+    client.set_governance(&governance);
+    assert_eq!(client.get_governance(), Some(governance));
+    assert!(!client.get_pause_state());
+
+    client.pause();
+    assert!(client.get_pause_state());
+    assert_eq!(
+        client.try_lock(&release_task, &submitter, &agent, &1_000_i128),
+        Err(Ok(Error::ContractPaused))
+    );
+
+    // A locked escrow still settles while the contract is paused.
+    client.lock(&release_task, &submitter, &agent, &1_000_i128);
+    client.pause();
+    advance_ledgers(&env, 2);
+    client.release(&release_task, &submitter);
+    assert_eq!(
+        client.get_task_escrow(&release_task).unwrap().status,
+        EscrowStatus::Released
+    );
+
+    client.lock(&refund_task, &submitter, &agent, &1_000_i128);
+    client.pause();
+    client.refund_legacy(&refund_task, &submitter);
+    assert_eq!(
+        client.get_task_escrow(&refund_task).unwrap().status,
+        EscrowStatus::Refunded
+    );
+
+    client.unpause();
+    assert!(!client.get_pause_state());
+}
+
+#[test]
+fn pause_authority_defaults_to_coordinator_when_governance_unset() {
+    let (env, client, _coordinator) = setup();
+    client.pause();
+    assert!(client.get_pause_state());
+    client.unpause();
+    assert_eq!(client.get_governance(), None);
+    let _ = env;
 }

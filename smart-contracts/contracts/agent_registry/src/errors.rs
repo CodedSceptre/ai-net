@@ -1,6 +1,8 @@
 //! # Error Types for Agent Registry
 //!
 //! Defines error codes returned by contract functions and helper conversions.
+//! Every variant carries a unique discriminant so off-chain consumers can map
+//! registry failures to stable exit codes.
 
 use soroban_sdk::contracterror;
 
@@ -19,7 +21,7 @@ pub enum Error {
     InvalidRecord = 9,
     /// Bond supplied at registration is below the contract minimum.
     InsufficientBond = 10,
-    /// Bond return attempted before the 24-hour cooldown has elapsed.
+    /// Bond return attempted before the cooldown has elapsed.
     CooldownNotElapsed = 11,
     /// Specified multi-sig proposal was not found.
     ProposalNotFound = 12,
@@ -43,9 +45,9 @@ pub enum Error {
     StorageLimitReached = 21,
     /// Storage limit reached for capability index.
     CapabilityLimitReached = 22,
-    /// SLA already set for this agent.
+    /// SLA terms were already set for this agent.
     SlaAlreadyExists = 23,
-    /// SLA not found for this agent.
+    /// SLA terms have not been set for this agent.
     SlaNotFound = 24,
     /// Agent is in violation of its SLA.
     SlaViolation = 25,
@@ -57,28 +59,28 @@ pub enum Error {
     RateLimitExceeded = 28,
     /// Configuration value is out of accepted bounds.
     InvalidConfig = 29,
-    /// Invalid semantic version string.
+    /// Version string does not match MAJOR.MINOR.PATCH semver.
     InvalidSemVer = 30,
     /// Bridge proof has expired.
-    BridgeProofExpired = 30,
+    BridgeProofExpired = 31,
     /// Bridge proof was not found.
-    BridgeProofNotFound = 31,
+    BridgeProofNotFound = 32,
     /// Bridge proof digest or signature does not match stored proof.
-    BridgeProofMismatch = 32,
+    BridgeProofMismatch = 33,
     /// Bridge proof expiry timestamp is invalid.
-    InvalidBridgeExpiry = 33,
+    InvalidBridgeExpiry = 34,
     /// Audit query range is invalid.
-    InvalidAuditRange = 34,
+    InvalidAuditRange = 35,
     /// Price must be strictly positive.
-    InvalidPrice = 35,
-    /// Batch size exceeds the maximum allowed limit of 20 entries.
-    BatchSizeLimitExceeded = 36,
-    /// Capability version string does not match the required MAJOR.MINOR.PATCH semver format.
-    InvalidCapabilityVersion = 32,
+    InvalidPrice = 36,
+    /// Batch size exceeds the maximum allowed limit.
+    BatchSizeLimitExceeded = 37,
+    /// Capability version string does not match the required semver format.
+    InvalidCapabilityVersion = 38,
 }
 
 impl Error {
-    /// Recover typed variant from raw error code.
+    /// Recover the typed variant from a raw error code.
     pub fn from_code(code: u32) -> Option<Self> {
         match code {
             1 => Some(Error::NotFound),
@@ -111,19 +113,14 @@ impl Error {
             28 => Some(Error::RateLimitExceeded),
             29 => Some(Error::InvalidConfig),
             30 => Some(Error::InvalidSemVer),
-            30 => Some(Error::BridgeProofExpired),
-            31 => Some(Error::BridgeProofNotFound),
-            32 => Some(Error::BridgeProofMismatch),
-            33 => Some(Error::InvalidBridgeExpiry),
-            34 => Some(Error::InvalidAuditRange),
-            35 => Some(Error::InvalidPrice),
-            36 => Some(Error::BatchSizeLimitExceeded),
-            27 => Some(Error::BridgeProofExpired),
-            28 => Some(Error::BridgeProofNotFound),
-            29 => Some(Error::BridgeProofMismatch),
-            30 => Some(Error::InvalidBridgeExpiry),
-            31 => Some(Error::InvalidAuditRange),
-            32 => Some(Error::InvalidCapabilityVersion),
+            31 => Some(Error::BridgeProofExpired),
+            32 => Some(Error::BridgeProofNotFound),
+            33 => Some(Error::BridgeProofMismatch),
+            34 => Some(Error::InvalidBridgeExpiry),
+            35 => Some(Error::InvalidAuditRange),
+            36 => Some(Error::InvalidPrice),
+            37 => Some(Error::BatchSizeLimitExceeded),
+            38 => Some(Error::InvalidCapabilityVersion),
             _ => None,
         }
     }
