@@ -679,6 +679,26 @@ impl TaskStoreContract {
         metadata.status = TaskStatus::Failed;
         env.storage().persistent().set(&key, &metadata);
 
+        // Extend evidence-retention TTL: 30 days from the current ledger.
+        let extension_ledgers = FAILURE_TTL_DAYS.saturating_mul(LEDGERS_PER_DAY);
+        let new_expiry_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(extension_ledgers);
+        env.storage().persistent().extend_ttl(
+            &key,
+            extension_ledgers.saturating_sub(1),
+            extension_ledgers,
+        );
+        env.events().publish(
+            (symbol_short!("task_meta"), symbol_short!("ttl_ext")),
+            TaskTTLExtended {
+                version: TASK_LIFECYCLE_EVENT_VERSION,
+                task_id: task_id.clone(),
+                new_expiry_ledger,
+            },
+        );
+
         env.events().publish(
             (symbol_short!("task_meta"), symbol_short!("finalized")),
             TaskFinalizedEvent {
@@ -1063,6 +1083,33 @@ impl TaskStoreContract {
         // everything else emits `updated` — never both.
         let timestamp = env.ledger().timestamp();
         if is_terminal(new_status) {
+            // Extend the task record TTL so completed/failed tasks don't expire
+            // prematurely: 365 days for completed, 30 days for failed (evidence
+            // retention).
+            let extension_days = if new_status == TaskStatus::Completed {
+                COMPLETION_TTL_DAYS
+            } else {
+                FAILURE_TTL_DAYS
+            };
+            let extension_ledgers = extension_days.saturating_mul(LEDGERS_PER_DAY);
+            let new_expiry_ledger = env
+                .ledger()
+                .sequence()
+                .saturating_add(extension_ledgers);
+            env.storage().persistent().extend_ttl(
+                &key,
+                extension_ledgers.saturating_sub(1),
+                extension_ledgers,
+            );
+            env.events().publish(
+                (symbol_short!("task_meta"), symbol_short!("ttl_ext")),
+                TaskTTLExtended {
+                    version: TASK_LIFECYCLE_EVENT_VERSION,
+                    task_id: task_id.clone(),
+                    new_expiry_ledger,
+                },
+            );
+
             env.events().publish(
                 (symbol_short!("task_meta"), symbol_short!("finalized")),
                 TaskFinalizedEvent {
@@ -1528,6 +1575,73 @@ mod test {
         );
 
         assert_eq!(fixture.env.events().all().len(), 0);
+    }
+
+    // ── TTL extension on terminal transitions ─────────────────────────────────
+
+    #[test]
+    fn test_ttl_extended_on_completion() {
+        let fixture = fixture();
+        store(&fixture, 1);
+
+        // Advance to Running then Completed.
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Running);
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Completed);
+
+        // Find the ttl_ext event.
+        let events = fixture.env.events().all();
+        let ttl_event = events
+            .iter()
+            .find(|(_, topics, _)| {
+                *topics
+                    == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                        .into_val(&fixture.env)
+            })
+            .expect("ttl_ext event not found");
+
+        let payload: TaskTTLExtended = ttl_event.2.into_val(&fixture.env);
+        assert_eq!(payload.version, TASK_LIFECYCLE_EVENT_VERSION);
+        assert_eq!(payload.task_id, fixture.task_id);
+
+        // new_expiry_ledger should be current_ledger + 365 * LEDGERS_PER_DAY.
+        let expected_ledger = fixture.env.ledger().sequence()
+            + COMPLETION_TTL_DAYS * LEDGERS_PER_DAY;
+        assert_eq!(payload.new_expiry_ledger, expected_ledger);
+    }
+
+    #[test]
+    fn test_ttl_extended_on_failure() {
+        let fixture = fixture();
+        store(&fixture, 1);
+
+        // Directly transition Pending -> Failed.
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Failed);
+
+        // Find the ttl_ext event.
+        let events = fixture.env.events().all();
+        let ttl_event = events
+            .iter()
+            .find(|(_, topics, _)| {
+                *topics
+                    == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                        .into_val(&fixture.env)
+            })
+            .expect("ttl_ext event not found");
+
+        let payload: TaskTTLExtended = ttl_event.2.into_val(&fixture.env);
+        assert_eq!(payload.version, TASK_LIFECYCLE_EVENT_VERSION);
+        assert_eq!(payload.task_id, fixture.task_id);
+
+        // new_expiry_ledger should be current_ledger + 30 * LEDGERS_PER_DAY.
+        let expected_ledger = fixture.env.ledger().sequence()
+            + FAILURE_TTL_DAYS * LEDGERS_PER_DAY;
+        assert_eq!(payload.new_expiry_ledger, expected_ledger);
     }
 
     // ── Admin / set_oracle_manager ────────────────────────────────────────────
