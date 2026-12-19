@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { createLogger } from "../../utils/logger";
 import { AppError } from "../../errors";
 import { PoolTimeoutError } from "../../db/pool";
+import { CircuitOpenError } from "../../services/venice/errors.js";
 
 const log = createLogger();
 const isProduction = process.env.NODE_ENV === "production";
@@ -148,6 +149,10 @@ export function errorHandler(
     path: req.path,
     requestId,
   };
+
+  if (err instanceof CircuitOpenError) {
+    res.setHeader('Retry-After', String(err.retryAfter));
+  }
 
   res.status(statusCode).json(response);
 }
