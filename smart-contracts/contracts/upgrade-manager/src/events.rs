@@ -84,3 +84,11 @@ pub struct MigrationCompleteEvent {
     pub total_gas_used: u64,
     pub success: bool,
 }
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MigrationCompletedEvent {
+    pub contract_id: Address,
+    pub version: u32,
+    pub block: u32,
+}

@@ -101,6 +101,15 @@ pub struct MigrationPlan {
     pub estimated_items: u32,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractMigration {
+    pub contract_id: Address,
+    pub from_version: u32,
+    pub to_version: u32,
+    pub migration_hash: BytesN<32>,
+}
+
 /// Rollback record for tracking rollback eligibility
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -155,6 +164,9 @@ pub enum DataKey {
     TargetProposal(Bytes),
     NextProposalId,
     SelfProposedAt,
+    Migration(Address, u32, u32),
+    TargetMigration(Address, u32),
+    MigrationCompleted(Address, u32),
 }
 
 /// Upgrade operation errors
@@ -342,6 +354,71 @@ impl UpgradeManager {
             },
         );
 
+        Ok(())
+    }
+
+    pub fn register_migration(
+        env: Env,
+        contract_id: Address,
+        from_version: u32,
+        to_version: u32,
+        migration_hash: BytesN<32>,
+    ) -> Result<(), UpgradeError> {
+        require_admin(&env)?;
+        if from_version >= to_version {
+            return Err(UpgradeError::InvalidVersion);
+        }
+        let migration = ContractMigration {
+            contract_id: contract_id.clone(),
+            from_version,
+            to_version,
+            migration_hash,
+        };
+        env.storage().persistent().set(
+            &DataKey::Migration(contract_id.clone(), from_version, to_version),
+            &migration,
+        );
+        env.storage().persistent().set(
+            &DataKey::TargetMigration(contract_id, to_version),
+            &migration,
+        );
+        Ok(())
+    }
+
+    pub fn run_migration(
+        env: Env,
+        contract_id: Address,
+        to_version: u32,
+    ) -> Result<(), UpgradeError> {
+        require_admin(&env)?;
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::MigrationCompleted(contract_id.clone(), to_version))
+        {
+            return Ok(());
+        }
+        let migration: ContractMigration = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TargetMigration(contract_id.clone(), to_version))
+            .ok_or(UpgradeError::InvalidVersion)?;
+        if migration.contract_id != contract_id || migration.to_version != to_version {
+            return Err(UpgradeError::InvalidVersion);
+        }
+        env.invoke_contract::<()>(&contract_id, &Symbol::new(&env, "migrate"), Vec::new(&env));
+        env.storage().persistent().set(
+            &DataKey::MigrationCompleted(contract_id.clone(), to_version),
+            &true,
+        );
+        env.events().publish(
+            (Symbol::new(&env, "MigrationCompleted"), contract_id.clone()),
+            MigrationCompletedEvent {
+                contract_id,
+                version: to_version,
+                block: env.ledger().sequence(),
+            },
+        );
         Ok(())
     }
 
