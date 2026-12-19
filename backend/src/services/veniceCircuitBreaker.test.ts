@@ -22,14 +22,12 @@ describe('VeniceCircuitBreaker', () => {
     expect(breaker.getState()).toBe('OPEN');
   });
 
-  it('recovers after two consecutive half-open successes', () => {
+  it('recovers after a single half-open success', () => {
     let now = 0;
     const breaker = new VeniceCircuitBreaker({ now: () => now });
     for (let failure = 0; failure < 5; failure += 1) breaker.recordFailure();
-    now = 30_000;
+    now = 10_000;
 
-    expect(breaker.getState()).toBe('HALF_OPEN');
-    breaker.recordSuccess();
     expect(breaker.getState()).toBe('HALF_OPEN');
     breaker.recordSuccess();
     expect(breaker.getState()).toBe('CLOSED');
@@ -39,11 +37,36 @@ describe('VeniceCircuitBreaker', () => {
     let now = 0;
     const breaker = new VeniceCircuitBreaker({ now: () => now });
     for (let failure = 0; failure < 5; failure += 1) breaker.recordFailure();
-    now = 30_000;
+    now = 10_000;
     breaker.getState();
     breaker.recordFailure();
 
     expect(breaker.getState()).toBe('OPEN');
+  });
+
+  it('transitions to half-open after 10 s open duration', () => {
+    let now = 0;
+    const breaker = new VeniceCircuitBreaker({ now: () => now });
+    for (let failure = 0; failure < 5; failure += 1) breaker.recordFailure();
+    expect(breaker.getState()).toBe('OPEN');
+
+    // Before 10 s — still open
+    now = 9_999;
+    expect(breaker.getState()).toBe('OPEN');
+
+    // After 10 s — should be half-open
+    now = 10_000;
+    expect(breaker.getState()).toBe('HALF_OPEN');
+  });
+
+  it('closes on a single half-open success', () => {
+    let now = 0;
+    const breaker = new VeniceCircuitBreaker({ now: () => now });
+    for (let failure = 0; failure < 5; failure += 1) breaker.recordFailure();
+    now = 10_000;
+    expect(breaker.getState()).toBe('HALF_OPEN');
+    breaker.recordSuccess();
+    expect(breaker.getState()).toBe('CLOSED');
   });
 });
 

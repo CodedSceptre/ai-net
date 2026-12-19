@@ -35,8 +35,8 @@ export class VeniceCircuitBreaker {
   constructor(options: VeniceCircuitBreakerOptions = {}) {
     this.failureThreshold = options.failureThreshold ?? 5;
     this.failureWindowMs = options.failureWindowMs ?? 60_000;
-    this.openDurationMs = options.openDurationMs ?? 30_000;
-    this.halfOpenSuccessThreshold = options.halfOpenSuccessThreshold ?? 2;
+    this.openDurationMs = options.openDurationMs ?? 10_000;
+    this.halfOpenSuccessThreshold = options.halfOpenSuccessThreshold ?? 1;
     this.now = options.now ?? Date.now;
     this.publishState();
   }
