@@ -360,6 +360,20 @@ function collectResultCacheMetrics(): string {
   return out;
 }
 
+function collectVeniceCircuitMetrics(): string {
+  const state = metricsService.getVeniceCircuitBreakerState();
+  // 0 = closed, 1 = open, 2 = half-open
+  const stateLabel = state === 0 ? 'closed' : state === 1 ? 'open' : 'half-open';
+  let out = '';
+  out += formatGauge(
+    'venice_circuit_state',
+    'Venice AI circuit breaker state: 0=closed, 1=open, 2=half-open',
+    state,
+    { state: stateLabel },
+  );
+  return out;
+}
+
 function collectProcessMetrics(): string {
   const mem = process.memoryUsage();
   const uptimeSeconds = Math.floor(process.uptime());
@@ -419,6 +433,8 @@ export function generatePrometheusMetrics(): string {
   body += collectResultCacheMetrics();
   body += '\n';
   body += collectProcessMetrics();
+  body += collectVeniceCircuitMetrics();
+  body += '\n';
 
   return body;
 }

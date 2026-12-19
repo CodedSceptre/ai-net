@@ -550,3 +550,62 @@ Perform this review at the start of each calendar month using Grafana's 30-day t
 - [ ] **Payment stuck incidents.** How many payment-stuck alerts fired this month? More than 1 warrants reviewing the reconciliation service and retry logic.
 - [ ] **On-call burden.** Count total pages this month per alert type. More than 5 pages for a single alert in one month indicates the threshold needs tuning or the root cause needs a permanent fix.
 - [ ] **Capacity projection.** Based on the month's growth in `ainet_tasks_count` and `ainet_websocket_connections`, forecast when current infrastructure will reach its scaling thresholds and schedule provisioning accordingly.
+
+---
+
+## 8. Venice AI Circuit Breaker
+
+The Venice AI circuit breaker protects the backend from cascade failures when the Venice AI inference API is degraded or down.
+
+### Circuit Breaker States
+
+| State      | Code | Description |
+|------------|------|-------------|
+| `closed`   | 0    | Normal operation — requests flow through |
+| `open`     | 1    | Circuit tripped — all calls fast-fail with 503 |
+| `half-open`| 2    | Recovery probe — a single test request is allowed |
+
+### State Transitions
+
+- **Closed → Open**: 5 consecutive failures within the 60-second failure window
+- **Open → Half-Open**: 10 seconds after the circuit opened (`openDurationMs = 10 000 ms`)
+- **Half-Open → Closed**: 1 successful probe response
+- **Half-Open → Open**: any failure during the probe
+
+### Prometheus Metric: `venice_circuit_state`
+
+| Attribute  | Value |
+|------------|-------|
+| Metric     | `venice_circuit_state{state="closed\|open\|half-open"}` |
+| Type       | gauge |
+| Values     | `0` closed, `1` open, `2` half-open |
+| Also exposed as | `ainet_venice_circuit_breaker_state` (legacy name) |
+
+**Example PromQL — alert when circuit opens:**
+
+```promql
+venice_circuit_state == 1
+```
+
+**Example PromQL — alert when circuit is stuck open > 5 min:**
+
+```promql
+venice_circuit_state == 1 offset 5m
+```
+
+### Open Circuit — Caller Response
+
+When the circuit is open, all Venice AI calls return HTTP `503 Service Unavailable` with a `Retry-After: 30` header. Callers should respect this header and not retry until the interval elapses.
+
+### Recommended Alert Rule
+
+```yaml
+- alert: VeniceCircuitOpen
+  expr: venice_circuit_state == 1
+  for: 1m
+  labels:
+    severity: critical
+  annotations:
+    summary: "Venice AI circuit breaker is open"
+    description: "All Venice AI inference calls are fast-failing. Check Venice AI status."
+```

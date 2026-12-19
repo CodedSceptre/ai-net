@@ -124,6 +124,7 @@ pub enum DataKey {
     TaskResult(BytesN<32>),
     BatchRoot(Bytes),
     VerifiedBatchTask(Bytes, Bytes),
+    OutputHash(BytesN<32>),
 }
 
 /// Emitted exactly once per successful `store_task_metadata` call, under
@@ -278,6 +279,8 @@ pub enum Error {
     SlaNotViolated = 23,
     SlaSettlementMissing = 24,
     SlaContractsNotConfigured = 25,
+    OutputAlreadyCommitted = 26,
+    OutputHashNotFound = 27,
     DeadlineExpired = 20,
     ResultHashMismatch = 21,
     ResultAlreadyCommitted = 22,
@@ -312,4 +315,16 @@ pub struct ContractUpgradedEvent {
     pub new_wasm_hash: BytesN<32>,
     pub admin: Address,
     pub ledger_sequence: u32,
+}
+
+/// Emitted once per successful `commit_output` call, under topics
+/// `(task_meta, output_committed)`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutputCommittedEvent {
+    pub version: u32,
+    pub task_id: BytesN<32>,
+    pub output_hash: BytesN<32>,
+    pub agent: Address,
+    pub committed_at: u64,
 }
