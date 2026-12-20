@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - "**.md"
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths-ignore:
       - "docs/**"
       - "**.md"
@@ -19,6 +20,7 @@ concurrency:
 permissions:
   contents: read
   issues: write
+  pull-requests: read
 
 jobs:
   changes:
@@ -28,6 +30,7 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      migrations: ${{ steps.filter.outputs.migrations }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -55,11 +58,21 @@ jobs:
               - '.versionrc.json'
               - 'package.json'
               - 'package-lock.json'
+            migrations:
+              - 'backend/src/db/migrations/**'
+              - 'backend/src/db/migrator.ts'
+              - 'backend/src/db/migrator.migration.test.ts'
+              - 'backend/jest.migrations.config.js'
+              - '.github/workflows/ci.yml'
 
   backend:
-    name: backend
+    name: backend (${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20, 22]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 14
     defaults:
       run:
         working-directory: backend
@@ -68,19 +81,31 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
+        id: node
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
+      - name: Cache installed dependencies
+        id: dependencies
+        uses: actions/cache@v4
+        with:
+          path: backend/node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-backend-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('backend/package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.dependencies.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Lint check
         run: npm run lint
 
-      - name: Type-check and build
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build
         run: npm run build
 
       - name: Unit tests & coverage
@@ -88,9 +113,9 @@ jobs:
 
       - name: Upload backend unit test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: test-results-backend-unit-${{ github.run_id }}-${{ github.run_attempt }}
+          name: test-results-backend-unit-node-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: backend/test-results-unit.json
           if-no-files-found: warn
           retention-days: 30
@@ -99,7 +124,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: backend-coverage
+          name: backend-coverage-node-${{ matrix.node }}
           path: backend/coverage/
           if-no-files-found: warn
           retention-days: 14
@@ -107,10 +132,68 @@ jobs:
       - name: Performance latency budgets
         run: npm run test:performance
 
+  migration-rollback:
+    name: migration-rollback
+    needs: [changes]
+    # Run on every PR that touches migration files, migration tests, or the
+    # migrator itself; always run on push/main and manual dispatches.
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.migrations == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run down migration tests (real SQLite, no mock)
+        run: npm run test:migrations
+
   frontend:
     name: frontend
+  backend-summary:
+    name: Backend Node.js matrix summary
+    needs: backend
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    steps:
+      - name: Write matrix results
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              ...context.repo,
+              run_id: context.runId,
+              filter: 'latest',
+            });
+            const labels = { success: 'Pass', failure: 'Fail', timed_out: 'Fail', cancelled: 'Cancelled', skipped: 'Skipped' };
+            const rows = [18, 20, 22].map(version => {
+              const job = jobs.find(job => job.name === `backend (${version})`);
+              return [String(version), labels[job?.conclusion] ?? 'Unavailable'];
+            });
+            await core.summary
+              .addHeading('Backend Node.js compatibility')
+              .addTable([[{ data: 'Node.js', header: true }, { data: 'Result', header: true }], ...rows])
+              .write();
+
+  frontend:
+    name: frontend (20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
     defaults:
       run:
         working-directory: frontend
@@ -119,13 +202,22 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
+        id: node
         with:
-          node-version: 24
+          node-version: '20'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Cache installed dependencies
+        id: dependencies
+        uses: actions/cache@v4
+        with:
+          path: frontend/node_modules
+          key: ${{ runner.os }}-${{ runner.arch }}-frontend-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('frontend/package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.dependencies.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Lint check
@@ -139,7 +231,7 @@ jobs:
 
       - name: Upload frontend unit test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results-frontend-unit-${{ github.run_id }}-${{ github.run_attempt }}
           path: frontend/test-results-unit.json
@@ -157,9 +249,8 @@ jobs:
 
   frontend-accessibility:
     name: frontend-accessibility (axe-core WCAG AA)
-    needs: [frontend]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 14
     container:
       image: mcr.microsoft.com/playwright:v1.61.0-jammy
     env:
@@ -169,7 +260,7 @@ jobs:
         working-directory: frontend
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: npm ci
@@ -181,7 +272,7 @@ jobs:
 
       - name: Upload accessibility HTML report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-accessibility-report
           path: frontend/playwright-report/
@@ -197,34 +288,50 @@ jobs:
 
   frontend-visual:
     name: frontend-visual-regression
-    # Deliberately does NOT `needs: [frontend]`. This suite renders four
-    # specific routes through `vite dev` (an on-demand, per-module dev
-    # server), not the full production bundle `frontend`'s `npm run build`
-    # type-checks — so it doesn't need that job to pass, and shouldn't be
-    # blocked by an unrelated tsc error in a page these tests don't visit.
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+    timeout-minutes: 14
     # Pinned to the @playwright/test version resolved in package-lock.json.
     # Visual baselines are pixel-tied to this image's fonts/rendering stack —
     # bump this tag in lockstep whenever @playwright/test is upgraded, and
     # regenerate baselines from the same image (see docs/visual-regression-testing.md).
     container:
-      image: mcr.microsoft.com/playwright:v1.61.0-jammy
+      image: mcr.microsoft.com/playwright:v1.61.0-noble
     env:
       TZ: UTC
-      PERCY_TOKEN: ${{ secrets.PERCY_TOKEN }}
     defaults:
       run:
+        shell: bash
         working-directory: frontend
+    outputs:
+      updated: ${{ steps.snapshots.outputs.updated }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Run visual regression tests
-        run: npm run test:visual
+      - name: Compare or regenerate visual baselines
+        id: snapshots
+        env:
+          UPDATE: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'update-snapshots') }}
+        run: |
+          if [[ "$UPDATE" == "true" || ! -d tests/visual/baselines ]]; then
+            npm run test:visual -- --update-snapshots
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          else
+            npm run test:visual
+          fi
 
       - name: Upload visual regression report
         if: ${{ !cancelled() }}
@@ -234,22 +341,51 @@ jobs:
           path: frontend/playwright-report-visual/
           retention-days: 14
 
-      - name: Link visual diffs in job summary
-        if: failure()
+      - name: Upload generated baselines
+        if: ${{ !cancelled() && steps.snapshots.outputs.updated == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-baselines
+          path: frontend/tests/visual/baselines/*/*.png
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Require committed baselines
+        if: steps.snapshots.outputs.updated == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !contains(github.event.pull_request.labels.*.name, 'update-snapshots'))
         run: |
-          {
-            echo "### Visual regression diffs detected";
-            echo "Open the **playwright-visual-report** artifact attached to this run (Summary tab → Artifacts) and load \`index.html\` for side-by-side expected/actual/diff images per failing snapshot.";
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$(git ls-files -- tests/visual/baselines)" || -n "$(git status --porcelain -- tests/visual/baselines)" ]]; then
+            echo "::error::Commit the reviewed PNGs from the visual-baselines artifact."
+            exit 1
+          fi
+
+  commit-visual-baselines:
+    name: Commit visual baselines
+    needs: frontend-visual
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'update-snapshots') && needs.frontend-visual.outputs.updated == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v7
+        with:
+          name: visual-baselines
+          path: frontend/tests/visual/baselines
+      - name: Commit generated PNGs
+        env:
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git add -- 'frontend/tests/visual/baselines/*/*.png'
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]'             -c user.email='41898282+github-actions[bot]@users.noreply.github.com'             commit -m 'test(frontend): update visual baselines'
+          git push origin "HEAD:refs/heads/$HEAD_BRANCH"
 
   contracts:
     name: smart-contracts
-    # Run after the lightweight Node jobs so that at most one Rust compilation
-    # is active at a time, preventing the runner (or a local dev laptop) from
-    # being overwhelmed by concurrent cargo builds.
-    needs: [backend, frontend]
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 14
     env:
       # ── Rust resource limits ──────────────────────────────────────────
       # Run only 1 cargo job at a time (one crate compiled in parallel max).
@@ -302,16 +438,22 @@ jobs:
         run: npm run test:unit
 
       # ── Soroban contracts ─────────────────────────────────────────────
+      - name: Capability staking checks
+        run: |
+          cargo fmt --manifest-path contracts/capability_staking/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path contracts/capability_staking/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path contracts/capability_staking/Cargo.toml
+
       - name: Cargo format check
         run: cargo fmt --all -- --check
 
       - name: Cargo clippy
-        run: cargo clippy --locked -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow --all-targets -- -D warnings
+        run: cargo clippy --locked -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow -p platform_config --all-targets -- -D warnings
 
       # `--locked` keeps CI on the workspace lockfile resolution, which pins
       # ed25519-dalek to a version compatible with current stable Rust.
       - name: Cargo tests
-        run: cargo test --locked -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow
+        run: cargo test --locked -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow -p platform_config
 
       # Optimized Wasm builds for the deployable contracts.
       # (error-resolver is exercised natively above; its Wasm target is
@@ -330,11 +472,11 @@ jobs:
   # Required, decoupled from heavy, with auto-retry (max 3 attempts).
   e2e-backend-smoke:
     name: e2e-backend-smoke (registry/list/create)
-    needs: [backend, changes]
+    needs: changes
     # On PRs run only when backend paths changed; always run on push/main & dispatch
     if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: backend
@@ -355,7 +497,7 @@ jobs:
       - name: Run backend smoke E2E (with auto-retry)
         uses: nick-fields/retry@v4
         with:
-          timeout_minutes: 12
+          timeout_minutes: 3
           max_attempts: 3
           retry_wait_seconds: 10
           command: cd backend && npx jest --config ../tests/e2e/jest.config.js --runInBand --forceExit --testPathPattern="scenario-a-registration" --json --outputFile=../test-results-backend-smoke.json
@@ -382,10 +524,10 @@ jobs:
   # removal cascades. Required but decoupled from smoke; retries handle flakes.
   e2e-backend-heavy:
     name: e2e-backend-heavy (WS/lifecycle)
-    needs: [backend, changes]
+    needs: changes
     if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: backend
@@ -433,10 +575,10 @@ jobs:
   # Required, decoupled from heavy, with retries=2 (config) + outer retry.
   e2e-frontend-smoke:
     name: e2e-frontend-smoke (registry/list/create)
-    needs: [frontend, changes]
+    needs: changes
     if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: frontend
@@ -484,10 +626,10 @@ jobs:
   # Required but decoupled from smoke; flaky WS tests get 2 retries in config + outer retry.
   e2e-frontend-heavy:
     name: e2e-frontend-heavy (WS/lifecycle)
-    needs: [frontend, changes]
+    needs: changes
     if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     defaults:
       run:
         working-directory: frontend
@@ -537,7 +679,7 @@ jobs:
   ci-gate:
     name: ci-gate (required)
     if: always()
-    needs: [backend, frontend, contracts, e2e-backend-smoke, e2e-backend-heavy, e2e-frontend-smoke, e2e-frontend-heavy]
+    needs: [backend, frontend, contracts, e2e-backend-smoke, e2e-backend-heavy, e2e-frontend-smoke, e2e-frontend-heavy, migration-rollback]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -550,6 +692,7 @@ jobs:
           echo "e2e-backend-heavy: ${{ needs.e2e-backend-heavy.result }}"
           echo "e2e-frontend-smoke: ${{ needs.e2e-frontend-smoke.result }}"
           echo "e2e-frontend-heavy: ${{ needs.e2e-frontend-heavy.result }}"
+          echo "migration-rollback: ${{ needs.migration-rollback.result }}"
 
           fail=0
           for job in "${{ needs.backend.result }}" "${{ needs.frontend.result }}" "${{ needs.contracts.result }}"; do
@@ -558,7 +701,7 @@ jobs:
               fail=1
             fi
           done
-          for job in "${{ needs.e2e-backend-smoke.result }}" "${{ needs.e2e-backend-heavy.result }}" "${{ needs.e2e-frontend-smoke.result }}" "${{ needs.e2e-frontend-heavy.result }}"; do
+          for job in "${{ needs.e2e-backend-smoke.result }}" "${{ needs.e2e-backend-heavy.result }}" "${{ needs.e2e-frontend-smoke.result }}" "${{ needs.e2e-frontend-heavy.result }}" "${{ needs.migration-rollback.result }}"; do
             if [[ "$job" == "failure" || "$job" == "cancelled" ]]; then
               echo "❌ E2E job failed: $job"
               fail=1
@@ -624,10 +767,10 @@ jobs:
       issues: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -657,7 +800,7 @@ jobs:
 
       - name: Upload flaky test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flaky-test-reports-${{ github.run_id }}
           path: |
@@ -668,7 +811,7 @@ jobs:
 
       - name: Auto-create issue for newly detected flaky tests
         if: steps.flaky_backend.outcome == 'failure' || steps.flaky_frontend.outcome == 'failure'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |

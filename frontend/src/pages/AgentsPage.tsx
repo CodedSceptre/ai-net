@@ -1,3 +1,4 @@
+import ModalFocusTrap from '../components/common/ModalFocusTrap';
 /**
  * AgentsPage
  *
@@ -20,11 +21,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import { LayoutGrid, List, Plus } from 'lucide-react'
+import { ArrowDownUp, Check, ChevronDown, Filter, LayoutGrid, List, Plus, X } from 'lucide-react'
+
+import { useInfiniteAgents } from '../hooks/useInfiniteAgents'
+import { AgentCardSkeleton as AgentCardSkeletonCompact } from '../components/agents/AgentCardSkeleton'
+import { useNavigate } from 'react-router-dom'
+import { LayoutGrid, List, Users, Plus } from 'lucide-react'
 
 import { useAgentRegistry } from '../hooks/useAgentRegistry'
+import { useAgentFilters } from '../hooks/useAgentFilters'
 import { AgentTable } from '../components/agents/AgentTable'
-import { AgentFilterBar } from '../components/agents/AgentFilterBar'
+import { AgentFilterPanel } from '../components/agents/AgentFilterPanel'
 import { AgentDetailModal } from '../components/agents/AgentDetailModal'
 import { AgentRegistryCard } from '../components/agents/AgentRegistryCard'
 import { SearchWithTypeahead } from '../components/agents/SearchWithTypeahead'
@@ -32,22 +39,19 @@ import { EmptyState } from '../components/common/EmptyState'
 import { AgentsEmptyIllustration } from '../components/common/illustrations'
 import { SearchEmptyIllustration } from '../components/common/illustrations'
 import { Skeleton, SkeletonCard } from '../components/common/Skeleton'
+import { Pagination } from '../components/common/Pagination'
 import type { AgentRecord } from '../types/api'
 import {
-  allCapabilities,
   filterAndSortAgents,
-  filtersFromSearchParams,
-  filtersToSearchParams,
-  priceDomain,
-  type AgentFilters,
   type SortKey,
 } from '../utils/agentRegistry'
+import { fuzzyMatch } from '../utils/fuzzy'
 import styles from './AgentsPage.module.css'
 import cardStyles from './AgentsCardPage.module.css'
 
 const TABLE_COLUMNS = 6
 const SKELETON_ROWS = 5
-const SKELETON_CARDS = 8
+const SKELETON_CARDS = 6
 
 type ViewMode = 'card' | 'table'
 type MobileSheet = 'filters' | 'sort' | 'compare' | null
@@ -157,8 +161,66 @@ export function AgentsPageSkeleton() {
 function AgentsPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { agents, loading, error, refetch, getSuggestions } = useAgentRegistry()
+  const { agents, isLoading: loading, isError, hasMore, sentinelRef, retry } = useInfiniteAgents()
+  const error = isError ? 'Failed to load agents' : null
+  const refetch = retry
+
+  const getSuggestions = useCallback((query: string) => {
+    const q = query.trim()
+    if (!q) return []
+
+    const suggestions = []
+
+    for (const agent of agents) {
+      const match = fuzzyMatch(q, agent.name)
+      if (match) {
+        suggestions.push({
+          id: `agent-${agent.id}`,
+          label: agent.name,
+          type: 'agent' as const,
+          score: match.score + 10,
+          indices: match.indices,
+          agent,
+          value: agent.name,
+        })
+      }
+    }
+
+    const capabilities = allCapabilities(agents)
+    for (const cap of capabilities) {
+      const match = fuzzyMatch(q, cap)
+      if (match) {
+        suggestions.push({
+          id: `cap-${cap}`,
+          label: cap,
+          type: 'capability' as const,
+          score: match.score,
+          indices: match.indices,
+          value: cap,
+        })
+      }
+    }
+
+    const knownTypes = ['research', 'risk', 'coding', 'design', 'report']
+    for (const agentType of knownTypes) {
+      const match = fuzzyMatch(q, agentType)
+      if (match) {
+        suggestions.push({
+          id: `type-${agentType}`,
+          label: `${agentType.charAt(0).toUpperCase() + agentType.slice(1)} Agent`,
+          type: 'type' as const,
+          score: match.score - 2,
+          indices: match.indices,
+          value: agentType,
+        })
+      }
+    }
+
+    suggestions.sort((a, b) => b.score - a.score)
+    return suggestions.slice(0, 10)
+  }, [agents])
   const [searchParams, setSearchParams] = useSearchParams()
+  const { agents, loading, error, refetch } = useAgentRegistry()
   const [selected, setSelected] = useState<AgentRecord | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>('card')
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null)
@@ -176,7 +238,11 @@ function AgentsPage() {
   const updateFilters = useCallback(
     (next: Partial<AgentFilters>) => {
       const merged = { ...filters, ...next }
-      setSearchParams(filtersToSearchParams(merged), { replace: true })
+      setSearchParams((prev) => {
+        const updated = filtersToSearchParams(merged)
+        updated.set('page', '1')
+        return updated
+      }, { replace: true })
     },
     [filters, setSearchParams]
   )
@@ -184,6 +250,13 @@ function AgentsPage() {
   const resetFilters = useCallback(() => {
     setSearchParams({}, { replace: true })
   }, [setSearchParams])
+  // Filter state lives in the URL via useAgentFilters
+  const {
+    filters,
+    activeFilterCount,
+    updateFilters,
+    clearFilters,
+  } = useAgentFilters()
 
   const handleSort = useCallback(
     (key: SortKey) => {
@@ -196,15 +269,28 @@ function AgentsPage() {
     [filters, updateFilters]
   )
 
-  const capabilities = useMemo(() => allCapabilities(agents), [agents])
-  const domain = useMemo(() => priceDomain(agents), [agents])
-  const visibleAgents = useMemo(
-    () => filterAndSortAgents(agents, filters),
+  const visibleAgents = useMemo(    () => filterAndSortAgents(agents, filters),
     [agents, filters]
   )
 
+  // Pagination — derived from URL params so page/pageSize survive navigation
+  const currentPage = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1)
+  const pageSize = Math.max(1, parseInt(searchParams.get('pageSize') ?? '25', 10) || 25)
+  const totalPages = Math.max(1, Math.ceil(visibleAgents.length / pageSize))
+  const paginatedAgents = useMemo(
+    () => visibleAgents.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [visibleAgents, currentPage, pageSize]
+  )
+
+  const handlePageChange = useCallback((page: number) => {
+    setSearchParams((prev) => { prev.set('page', String(page)); return prev }, { replace: true })
+  }, [setSearchParams])
+
+  const handlePageSizeChange = useCallback((size: number) => {
+    setSearchParams((prev) => { prev.set('pageSize', String(size)); prev.set('page', '1'); return prev }, { replace: true })
+  }, [setSearchParams])
+
   const handleHire = useCallback((agent: AgentRecord) => {
-    // Navigate to task creation pre-filled with this agent
     navigate(`/tasks/new?agent=${encodeURIComponent(agent.id)}`)
   }, [navigate])
 
@@ -334,17 +420,19 @@ function AgentsPage() {
             />
           </div>
 
-          {/* Filter bar */}
-          <AgentFilterBar
+          <div className={styles.marketplaceLayout} data-filters-open={tabletFiltersOpen}>
+            <aside className={`${styles.filterSidebar} ${tabletFiltersOpen ? styles.filterSidebarOpen : ''}`} aria-label="Agent filters">
+              <AgentFilterBar
             filters={filters}
             availableCapabilities={capabilities}
             priceDomain={domain}
             onChange={updateFilters}
             onReset={resetFilters}
             onRefresh={refetch}
-          />
+              />
+            </aside>
 
-            <main className={styles.marketplaceResults}>
+            <section className={styles.marketplaceResults} aria-label="Agent results">
               <div className={styles.resultsToolbar}>
                 <button
                   type="button"
@@ -386,6 +474,17 @@ function AgentsPage() {
                 </label>
               </div>
 
+          {/* Filter panel + results layout */}
+          <div className={styles.contentLayout}>
+            <AgentFilterPanel
+              filters={filters}
+              activeFilterCount={activeFilterCount}
+              onUpdateFilters={updateFilters}
+              onClearFilters={clearFilters}
+            />
+
+            <div className={styles.resultsColumn}>
+              {/* ── Card view ─────────────────────────────────────────── */}
               {viewMode === 'card' && (
                 <>
                   {visibleAgents.length === 0 ? (
@@ -395,11 +494,13 @@ function AgentsPage() {
                           ? <AgentsEmptyIllustration />
                           : <SearchEmptyIllustration />
                       }
+                      icon={<Users size={40} />}
                       title={t('agent.table.emptyTitle', { defaultValue: 'No agents found' })}
                       description={
                         agents.length === 0
                           ? t('agent.table.emptySubtext', { defaultValue: 'No agents are registered yet. Be the first to register your agent.' })
                           : t('page.agents.noMatchingAgents', { defaultValue: 'No agents match the current filters. Try adjusting or resetting them.' })
+                          : t('page.agents.noMatchingAgents', { defaultValue: 'No agents match your filters. Try adjusting or resetting them.' })
                       }
                       primaryAction={
                         agents.length === 0
@@ -411,16 +512,52 @@ function AgentsPage() {
                           : {
                               label: t('page.agents.resetFilters', { defaultValue: 'Reset Filters' }),
                               onClick: resetFilters,
+                              onClick: clearFilters,
                             }
                       }
                       data-testid="agents-empty"
                     />
                   ) : (
+                    <>
+                      <div
+                        className={cardStyles.cardGrid}
+                        role="list"
+                        aria-label={t('nav.agentRegistry', { defaultValue: 'Agent Registry' })}
+                      >
+                        {visibleAgents.map((agent) => (
+                          <div
+                            key={agent.id}
+                            role="listitem"
+                            data-testid={`agent-row-${agent.id}`}
+                            onTouchStart={(event) => handleCardTouchStart(event, agent.id)}
+                            onTouchEnd={(event) => handleCardTouchEnd(event, agent)}
+                            onTouchCancel={() => { touchStart.current = null }}
+                          >
+                            <AgentRegistryCard
+                              agent={agent}
+                              onHire={handleHire}
+                              onCompare={toggleCompare}
+                              isSelectedForComparison={compareAgents.some((item) => item.id === agent.id)}
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Infinite scroll sentinel */}
+                      {hasMore && <div ref={sentinelRef} style={{ height: 1 }} aria-hidden="true" />}
+
+                      {/* Mid-scroll loading skeletons */}
+                      {loading && agents.length > 0 && (
+                        <div className={cardStyles.cardGrid} aria-label="Loading more agents" aria-busy="true">
+                          <AgentCardSkeletonCompact compact />
+                          <AgentCardSkeletonCompact compact />
+                          <AgentCardSkeletonCompact compact />
                     <div
                       className={cardStyles.cardGrid}
                       role="list"
                       aria-label={t('nav.agentRegistry', { defaultValue: 'Agent Registry' })}
                     >
+                      {paginatedAgents.map((agent) => (
                       {visibleAgents.map((agent) => (
                         <div
                           key={agent.id}
@@ -437,12 +574,35 @@ function AgentsPage() {
                             isSelectedForComparison={compareAgents.some((item) => item.id === agent.id)}
                           />
                         </div>
+                      )}
+
+                      {/* End of list */}
+                      {!hasMore && agents.length > 0 && (
+                        <p style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '24px 0', fontSize: '0.875rem' }}>
+                          You&#39;ve seen all agents
+                        </p>
+                      )}
+
+                      {/* Inline error state */}
+                      {isError && agents.length > 0 && (
+                        <div style={{ textAlign: 'center', padding: '16px' }} role="alert">
+                          <p style={{ color: 'var(--status-danger)', marginBottom: 8 }}>Failed to load more agents.</p>
+                          <button type="button" onClick={retry}>Retry</button>
+                        </div>
+                      )}
+                    </>
+                          />
+                        </div>
                       ))}
                     </div>
                   )}
                 </>
               )}
 
+              {viewMode === 'table' && (
+                <AgentTable
+                  agents={paginatedAgents}
+              {/* ── Table view ────────────────────────────────────────── */}
               {viewMode === 'table' && (
                 <AgentTable
                   agents={visibleAgents}
@@ -453,7 +613,19 @@ function AgentsPage() {
                   onRowClick={setSelected}
                 />
               )}
+
+              {totalPages > 1 && (
+                <Pagination
+                  currentPage={currentPage}
+                  totalPages={totalPages}
+                  totalItems={visibleAgents.length}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={handlePageSizeChange}
+                />
+              )}
             </main>
+            </section>
           </div>
         </div>
       )}
@@ -485,6 +657,8 @@ function AgentsPage() {
               Compare
             </button>
           )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -492,97 +666,105 @@ function AgentsPage() {
         <>
           <button
             type="button"
-            className={styles.sheetBackdrop}
+            data-modal-backdrop className={styles.sheetBackdrop}
             aria-label="Close panel"
             onClick={() => setMobileSheet(null)}
           />
-          <section
-            className={`${styles.mobileSheet} ${sheetExpanded ? styles.mobileSheetExpanded : ''}`}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="agent-sheet-title"
-          >
-            <button
-              type="button"
-              className={styles.sheetHandle}
-              onClick={() => setSheetExpanded((expanded) => !expanded)}
-              aria-label={sheetExpanded ? 'Snap sheet to half height' : 'Expand sheet to 90 percent height'}
-              aria-expanded={sheetExpanded}
+          <ModalFocusTrap>
+            <section
+              className={`${styles.mobileSheet} ${sheetExpanded ? styles.mobileSheetExpanded : ''}`}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="agent-sheet-title"
             >
               <span />
             </button>
             <div className={styles.sheetHeader}>
               <h2 id="agent-sheet-title">{sheetTitle}</h2>
-              <button type="button" className={styles.sheetClose} onClick={() => setMobileSheet(null)} aria-label="Close panel">
+              <button type="button" className={styles.sheetClose} onClick={() => setMobileSheet(null)} aria-label={t('close', { defaultValue: 'Close panel' })}>
                 <X size={20} aria-hidden="true" />
+              <button
+                type="button"
+                className={styles.sheetHandle}
+                onClick={() => setSheetExpanded((expanded) => !expanded)}
+                aria-label={sheetExpanded ? 'Snap sheet to half height' : 'Expand sheet to 90 percent height'}
+                aria-expanded={sheetExpanded}
+              >
+                <span />
               </button>
-            </div>
-
-            {mobileSheet === 'filters' && (
-              <div className={styles.sheetContent}>
-                <AgentFilterBar
-                  variant="sheet"
-                  filters={filters}
-                  availableCapabilities={capabilities}
-                  priceDomain={domain}
-                  onChange={updateFilters}
-                  onReset={resetFilters}
-                  onRefresh={refetch}
-                />
+              <div className={styles.sheetHeader}>
+                <h2 id="agent-sheet-title">{sheetTitle}</h2>
+                <button type="button" className={styles.sheetClose} onClick={() => setMobileSheet(null)} aria-label="Close panel">
+                  <X size={20} aria-hidden="true" />
+                </button>
               </div>
-            )}
 
-            {mobileSheet === 'sort' && (
-              <div className={styles.sheetContent} role="radiogroup" aria-label="Sort agents">
-                {([
-                  { key: null, direction: 'desc', label: 'Recommended' },
-                  { key: 'price', direction: 'asc', label: 'Price: low to high' },
-                  { key: 'price', direction: 'desc', label: 'Price: high to low' },
-                  { key: 'reputation', direction: 'desc', label: 'Reputation' },
-                ] as const).map((option) => {
-                  const checked = filters.sortKey === option.key && (!option.key || filters.sortDir === option.direction)
-                  return (
-                    <button
-                      key={option.label}
-                      type="button"
-                      className={styles.sortOption}
-                      role="radio"
-                      aria-checked={checked}
-                      onClick={() => chooseSort(option.key, option.direction)}
-                    >
-                      <span>{option.label}</span>
-                      {checked && <Check size={18} aria-hidden="true" />}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
+              {mobileSheet === 'filters' && (
+                <div className={styles.sheetContent}>
+                  <AgentFilterBar
+                    variant="sheet"
+                    filters={filters}
+                    availableCapabilities={capabilities}
+                    priceDomain={domain}
+                    onChange={updateFilters}
+                    onReset={resetFilters}
+                    onRefresh={refetch}
+                  />
+                </div>
+              )}
 
-            {mobileSheet === 'compare' && compareAgents.length === 2 && (
-              <div className={`${styles.sheetContent} ${styles.compareContent}`} role="table" aria-label="Agent comparison">
-                <div role="row" className={styles.compareRow}>
-                  <span role="columnheader">Agent</span>
-                  {compareAgents.map((agent) => <strong role="columnheader" key={agent.id}>{agent.name}</strong>)}
+              {mobileSheet === 'sort' && (
+                <div className={styles.sheetContent} role="radiogroup" aria-label="Sort agents">
+                  {([
+                    { key: null, direction: 'desc', label: 'Recommended' },
+                    { key: 'price', direction: 'asc', label: 'Price: low to high' },
+                    { key: 'price', direction: 'desc', label: 'Price: high to low' },
+                    { key: 'reputation', direction: 'desc', label: 'Reputation' },
+                  ] as const).map((option) => {
+                    const checked = filters.sortKey === option.key && (!option.key || filters.sortDir === option.direction)
+                    return (
+                      <button
+                        key={option.label}
+                        type="button"
+                        className={styles.sortOption}
+                        role="radio"
+                        aria-checked={checked}
+                        onClick={() => chooseSort(option.key, option.direction)}
+                      >
+                        <span>{option.label}</span>
+                        {checked && <Check size={18} aria-hidden="true" />}
+                      </button>
+                    )
+                  })}
                 </div>
-                <div role="row" className={styles.compareRow}>
-                  <span role="rowheader">Price</span>
-                  {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.price.toFixed(2)} XLM</span>)}
+              )}
+
+              {mobileSheet === 'compare' && compareAgents.length === 2 && (
+                <div className={`${styles.sheetContent} ${styles.compareContent}`} role="table" aria-label="Agent comparison">
+                  <div role="row" className={styles.compareRow}>
+                    <span role="columnheader">Agent</span>
+                    {compareAgents.map((agent) => <strong role="columnheader" key={agent.id}>{agent.name}</strong>)}
+                  </div>
+                  <div role="row" className={styles.compareRow}>
+                    <span role="rowheader">Price</span>
+                    {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.price.toFixed(2)} XLM</span>)}
+                  </div>
+                  <div role="row" className={styles.compareRow}>
+                    <span role="rowheader">Reputation</span>
+                    {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.reputation.toFixed(1)} / 5</span>)}
+                  </div>
+                  <div role="row" className={styles.compareRow}>
+                    <span role="rowheader">Capabilities</span>
+                    {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.capabilities.join(', ') || 'None'}</span>)}
+                  </div>
+                  <div role="row" className={styles.compareRow}>
+                    <span role="rowheader">Status</span>
+                    {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.status}</span>)}
+                  </div>
                 </div>
-                <div role="row" className={styles.compareRow}>
-                  <span role="rowheader">Reputation</span>
-                  {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.reputation.toFixed(1)} / 5</span>)}
-                </div>
-                <div role="row" className={styles.compareRow}>
-                  <span role="rowheader">Capabilities</span>
-                  {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.capabilities.join(', ') || 'None'}</span>)}
-                </div>
-                <div role="row" className={styles.compareRow}>
-                  <span role="rowheader">Status</span>
-                  {compareAgents.map((agent) => <span role="cell" key={agent.id}>{agent.status}</span>)}
-                </div>
-              </div>
-            )}
-          </section>
+              )}
+            </section>
+          </ModalFocusTrap>
         </>
       )}
 

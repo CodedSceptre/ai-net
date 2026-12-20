@@ -24,6 +24,40 @@ pub enum TaskStatus {
     Running = 1,
     Completed = 2,
     Failed = 3,
+    Verified = 4,
+    SLAViolated = 5,
+}
+
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SlaStatus {
+    Ok,
+    Violated,
+}
+
+#[contracttype]
+#[derive(Clone, Copy)]
+pub enum PenaltyReason {
+    SLABreach,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlaSettlement {
+    pub escrow_task: Symbol,
+    pub escrow_node: Symbol,
+    pub agent: Address,
+    pub agent_id: Symbol,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlaViolatedEvent {
+    pub task_id: BytesN<32>,
+    pub agent_id: Symbol,
+    pub deadline: u64,
+    Assigned = 4,
+    Verified = 5,
 }
 
 /// Stored state for a single task.
@@ -41,6 +75,8 @@ pub struct TaskMetadata {
     pub compressed_dag: Bytes,
     pub status: TaskStatus,
     pub created_at: u64,
+    /// Zero for tasks without an SLA.
+    pub sla_deadline: u64,
     pub expires_at: u64,
     /// Oracle-quoted price in stroops, stamped at creation time.
     /// `None` if no OracleManager is configured.
@@ -79,8 +115,15 @@ pub enum DataKey {
     Coordinator,
     /// Optional reputation contract address.
     ReputationContract,
+    AuthRegistry,
     /// Recorded weighted task assignment result.
     TaskAssignment(BytesN<32>),
+    TaskCreator(BytesN<32>),
+    SlaSettlement(BytesN<32>),
+    PaymentEscrow,
+    TaskResult(BytesN<32>),
+    BatchRoot(Bytes),
+    VerifiedBatchTask(Bytes, Bytes),
 }
 
 /// Emitted exactly once per successful `store_task_metadata` call, under
@@ -129,6 +172,18 @@ pub struct TaskFinalizedEvent {
     pub finalized_at: u64,
 }
 
+/// Emitted when the admin upgrades the task store Wasm.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgradedEvent {
+    pub version: u32,
+    pub old_version: String,
+    pub new_version: String,
+    pub new_wasm_hash: BytesN<32>,
+    pub admin: Address,
+    pub ledger_sequence: u32,
+}
+
 /// Emitted when the admin sets a new OracleManager address.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -149,6 +204,18 @@ pub struct CoordinatorSetEvent {
     pub coordinator: Address,
 }
 
+/// Emitted after the admin upgrades the contract Wasm.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgradedEvent {
+    pub version: u32,
+    pub old_version: String,
+    pub new_version: String,
+    pub new_wasm_hash: BytesN<32>,
+    pub admin: Address,
+    pub ledger_sequence: u32,
+}
+
 /// Emitted when a task is assigned to an agent via weighted selection or direct assignment.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -159,6 +226,23 @@ pub struct TaskAssignedEvent {
     pub weight: u32,
     pub seed: u32,
     pub ledger: u32,
+}
+
+/// Per-task result metadata stored independently so existing TaskMetadata remains decodable.
+#[contracttype]
+#[derive(Clone)]
+pub(crate) struct TaskResult {
+    pub assignee: Address,
+    pub result_hash: Option<BytesN<32>>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResultVerifiedEvent {
+    pub version: u32,
+    pub task_id: BytesN<32>,
+    pub assignee: Address,
+    pub verified_at: u64,
 }
 
 #[contracterror]
@@ -188,4 +272,44 @@ pub enum Error {
     TaskNotCompleted = 18,
     /// Candidates list for assignment cannot be empty.
     EmptyCandidates = 19,
+    TaskAlreadyResolved = 20,
+    InvalidSlaDeadline = 21,
+    SlaAlreadySet = 22,
+    SlaNotViolated = 23,
+    SlaSettlementMissing = 24,
+    SlaContractsNotConfigured = 25,
+    DeadlineExpired = 20,
+    ResultHashMismatch = 21,
+    ResultAlreadyCommitted = 22,
+    BatchSizeExceeded = 20,
+    InvalidMerkleProof = 21,
+    AlreadyVerified = 22,
+    InvalidBatchSize = 23,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchRootSubmitted {
+    pub batch_id: Bytes,
+    pub merkle_root: BytesN<32>,
+    pub task_count: u32,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskVerifiedInBatch {
+    pub batch_id: Bytes,
+    pub task_id: Bytes,
+    pub result_hash: BytesN<32>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgradedEvent {
+    pub version: u32,
+    pub old_version: String,
+    pub new_version: String,
+    pub new_wasm_hash: BytesN<32>,
+    pub admin: Address,
+    pub ledger_sequence: u32,
 }
