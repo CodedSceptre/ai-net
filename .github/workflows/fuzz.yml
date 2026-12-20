@@ -1,0 +1,99 @@
+name: Fuzz
+
+# ── Triggers ─────────────────────────────────────────────────────────────────
+# • push to main  → 5-minute run (FUZZ_RUNS=10 000)
+# • nightly at 02:00 UTC → 60-minute run (FUZZ_RUNS=200 000)
+# • manual dispatch  → configurable duration via input
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    # 02:00 UTC every day
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzz_runs:
+        description: "Number of fast-check iterations per property (blank = nightly default 200 000)"
+        required: false
+        default: ""
+
+concurrency:
+  # Allow at most one fuzz run per branch; newer push cancels an in-flight run.
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: fuzz-backend-input-validation
+    runs-on: ubuntu-latest
+    # Push budget: 6 min  |  Nightly budget: 65 min  |  Manual: 65 min
+    timeout-minutes: ${{ github.event_name == 'push' && 6 || 65 }}
+    defaults:
+      run:
+        working-directory: backend
+
+    env:
+      # Number of fast-check iterations per property:
+      #   push to main  → 10 000  (~5 min wall time across all properties)
+      #   nightly        → 200 000 (~60 min wall time)
+      #   manual         → caller-supplied value, falls back to nightly default
+      FUZZ_RUNS: >-
+        ${{
+          github.event_name == 'push'           && '10000'  ||
+          github.event_name == 'schedule'       && '200000' ||
+          (inputs.fuzz_runs != '' && inputs.fuzz_runs) || '200000'
+        }}
+      # Directory where the test writes counter-example JSON files on failure.
+      FUZZ_CORPUS_DIR: ${{ github.workspace }}/fuzz-corpus
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # ── Run the fuzz suite ─────────────────────────────────────────────────
+      # `--forceExit` prevents hanging workers if a property leaks an open
+      # handle (possible with large num-runs and async arbitraries).
+      # `--testPathPattern` targets only the fuzz suite so coverage from
+      # other suites does not inflate or deflate the numbers.
+      - name: Run fuzz targets
+        run: |
+          npx jest \
+            --testPathPattern="tests/fuzz\\.test\\.ts" \
+            --runInBand \
+            --forceExit \
+            --no-coverage \
+            --verbose
+        env:
+          NODE_ENV: test
+          FUZZ_RUNS: ${{ env.FUZZ_RUNS }}
+          FUZZ_CORPUS_DIR: ${{ env.FUZZ_CORPUS_DIR }}
+
+      # ── Upload failure corpus ──────────────────────────────────────────────
+      # The corpus directory is populated only when a property fails (the test
+      # calls recordFailure()). Uploading on failure ensures counter-examples
+      # are always preserved for reproduction even after the branch is updated.
+      - name: Upload failure corpus
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failure-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/fuzz-corpus/
+          # Keep reproduction artifacts for 90 days so they outlive the branch.
+          retention-days: 90
+          if-no-files-found: warn
