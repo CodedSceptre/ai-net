@@ -1,0 +1,17 @@
+name: Kube-linter
+
+on:
+  pull_request:
+    paths:
+      - "infra/k8s/**"
+
+jobs:
+  kube-linter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run kube-linter
+        uses: stackrox/kube-linter-action@v1
+        with:
+          directory: infra/k8s/network-policies
+          config: .kube-linter.yaml
