@@ -129,6 +129,25 @@ ai-net/
 
 ## Getting Started
 
+### Docker Images
+
+Pre-built images are published to the GitHub Container Registry (GHCR) on every push to `main` and on each tagged release.
+
+| Image | Registry path |
+|-------|--------------|
+| Backend API | `ghcr.io/codedsceptre/ai-net/backend` |
+| Frontend | `ghcr.io/codedsceptre/ai-net/frontend` |
+
+**Supported platforms:** `linux/amd64` and `linux/arm64` (Apple Silicon, AWS Graviton, Ampere).
+
+Each image is published as a multi-architecture manifest list, so `docker pull` automatically selects the right variant for your machine. Verify the manifest with:
+
+```bash
+docker buildx imagetools inspect ghcr.io/codedsceptre/ai-net/backend:latest
+```
+
+---
+
 ### Quick Start (Docker Compose — Recommended)
 
 Run the entire stack (Local Stellar Standalone + Backend API + Frontend) with one command:
