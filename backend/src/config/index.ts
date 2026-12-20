@@ -97,6 +97,12 @@ const envSchema = z.object({
   AUTH_REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(604_800),
   /** Max absolute session lifetime in seconds. Default: 2 592 000 (30 days). */
   AUTH_SESSION_MAX_TTL_SECONDS: z.coerce.number().int().positive().default(2_592_000),
+
+  // ── Venice AI Response Cache (Issue #1059) ───────────────────────────────
+  /** TTL in seconds for Venice AI response cache entries. Default: 300 (5 min). */
+  VENICE_CACHE_TTL_SECONDS: z.coerce.number().int().nonnegative().default(300),
+  /** Maximum number of entries in the Venice AI response LRU cache. Default: 1000. */
+  VENICE_CACHE_MAX_SIZE: z.coerce.number().int().positive().default(1_000),
 });
 
 export type RawConfig = z.infer<typeof envSchema>;

@@ -21,6 +21,7 @@
 import os from 'os';
 import { createLogger } from '../utils/logger';
 import { metricsService } from './metrics';
+import { getVeniceCachePrometheusMetrics } from '../cache/venice';
 import type { RequestSample } from './metrics.types';
 
 const logger = createLogger({ component: 'prometheus' });
@@ -326,6 +327,8 @@ export function generatePrometheusMetrics(): string {
   body += collectLlmMetrics(samples);
   body += '\n';
   body += collectProcessMetrics();
+  body += '\n';
+  body += getVeniceCachePrometheusMetrics();
 
   return body;
 }
