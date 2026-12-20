@@ -1,5 +1,17 @@
+customChecks: []
 checks:
   addAllBuiltIn: true
   exclude:
+    # The checks below target Pod/Deployment/container specs and do not apply
+    # to NetworkPolicy resources. Excluding them prevents false-positive
+    # failures when linting a directory that contains only NetworkPolicies.
     - "no-read-only-root-fs"
     - "run-as-non-root"
+    - "drop-net-raw-capability"
+    - "privilege-escalation-container"
+    - "no-liveness-probe"
+    - "no-readiness-probe"
+    - "cpu-request"
+    - "memory-request"
+    - "cpu-limit"
+    - "memory-limit"

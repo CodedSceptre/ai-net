@@ -11,25 +11,38 @@ spec:
     - Ingress
     - Egress
   ingress:
+    # Allow inbound traffic from frontend pods on the backend API port.
     - from:
         - podSelector:
             matchLabels:
               app: frontend
+      ports:
+        - protocol: TCP
+          port: 3000
+    # Allow inbound traffic from the ingress-nginx controller (direct API path).
     - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: ingress-nginx
-          podSelector:
+        - podSelector:
             matchLabels:
               app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
   egress:
+    # DNS resolution via kube-dns (UDP and TCP).
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Postgres.
     - to:
         - podSelector:
             matchLabels:
-              app: database
+              app: postgres
       ports:
         - protocol: TCP
           port: 5432
+    # Redis.
     - to:
         - podSelector:
             matchLabels:
@@ -37,22 +50,27 @@ spec:
       ports:
         - protocol: TCP
           port: 6379
-    - ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
+    # HTTPS to external services: Stellar Horizon (horizon.stellar.org) and
+    # Venice AI (api.venice.ai). Using 0.0.0.0/0 with RFC-1918 exclusions
+    # because DNS-resolved IPs for these services can rotate.
     - to:
         - ipBlock:
-            cidr: 185.173.228.0/22
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
       ports:
         - protocol: TCP
           port: 443
+    # HTTP (80) for health checks and Stellar Horizon HTTP endpoint.
     - to:
         - ipBlock:
-            cidr: 104.21.0.0/16
-        - ipBlock:
-            cidr: 172.67.0.0/16
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
       ports:
         - protocol: TCP
-          port: 443
+          port: 80
