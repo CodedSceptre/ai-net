@@ -1,0 +1,205 @@
+# Testing Guide
+
+This document describes the testing strategy for **ai-net**, how to run each layer of the test suite, and how to interpret mutation testing reports.
+
+---
+
+## Testing Pyramid
+
+The project uses four layers of testing, each serving a distinct purpose:
+
+| Layer | Scope | Tools |
+|---|---|---|
+| **Unit** | Individual functions and classes in isolation | Jest (backend), `cargo test` (contracts) |
+| **Integration** | Interactions between modules and the database | Jest + SQLite in-memory, Soroban test harness |
+| **End-to-End** | Full request flows across backend, coordinator, and chain | Docker Compose + Stellar quickstart (see [`e2e-testing.md`](e2e-testing.md)) |
+| **Mutation** | Adequacy of the test suite itself | Stryker (backend), cargo-mutants (contracts) |
+
+---
+
+## Running Unit and Integration Tests
+
+### Backend
+
+```bash
+cd backend
+npm ci
+npm run test:coverage
+```
+
+Coverage reports are written to `backend/coverage/`.
+
+### Smart Contracts
+
+```bash
+cd smart-contracts
+cargo test
+```
+
+---
+
+## Mutation Testing
+
+Mutation testing answers the question: *do your tests actually detect bugs?* The tool introduces small, deliberate code changes (mutants) one at a time and verifies that at least one test fails for each change. A mutant that passes all tests is said to have **survived**, which means the tests failed to catch that class of bug.
+
+### Thresholds
+
+| Component | Tool | Required Score |
+|---|---|---|
+| Backend | Stryker | ≥ 70% |
+| Smart Contracts | cargo-mutants | ≥ 65% |
+
+The CI workflow at [`.github/workflows/mutation-testing.yml`](../.github/workflows/mutation-testing.yml) enforces these thresholds and blocks merges when they are not met.
+
+---
+
+## Running Mutation Tests Locally
+
+### Backend (Stryker)
+
+```bash
+cd backend
+npm ci
+
+# Generate a local config (the CI workflow does this automatically)
+cat > stryker.conf.json << 'EOF'
+{
+  "packageManager": "npm",
+  "reporters": ["html", "clear-text", "progress", "json"],
+  "htmlReporter": { "fileName": "reports/mutation/html/index.html" },
+  "jsonReporter": { "fileName": "reports/mutation/json/mutation.json" },
+  "thresholds": { "high": 80, "low": 70, "break": 70 },
+  "testRunner": "jest",
+  "coverageAnalysis": "perTest",
+  "jest": { "configFile": "jest.config.js", "projectType": "node" },
+  "mutate": ["src/**/*.ts", "!src/**/*.test.ts", "!src/**/*.spec.ts", "!src/**/index.ts"]
+}
+EOF
+
+npx stryker run --config-file stryker.conf.json
+```
+
+The HTML report opens at `backend/reports/mutation/html/index.html`.
+
+### Smart Contracts (cargo-mutants)
+
+```bash
+# Install cargo-mutants (one-time)
+cargo install cargo-mutants
+
+cd smart-contracts
+
+# Run against the four main contract packages
+cargo mutants \
+  --timeout 120 \
+  -- \
+  -p agent-registry \
+  -p agent-bidding \
+  -p error-registry \
+  -p error-resolver
+```
+
+Results are written to `smart-contracts/mutants.out/`:
+
+| File | Contents |
+|---|---|
+| `caught.txt` | Mutants killed by at least one test |
+| `missed.txt` | Mutants that survived — your test gaps |
+| `timeout.txt` | Mutants that caused test timeouts |
+| `unviable.txt` | Mutants that did not compile |
+
+---
+
+## Interpreting Mutation Reports
+
+### What is a mutant?
+
+A mutant is a copy of the production code with one small, syntactically valid change applied — for example:
+
+- `>` replaced by `>=`
+- `+` replaced by `-`
+- A `return true` statement changed to `return false`
+- A function call removed
+
+The mutation tool runs your full test suite against each mutant in isolation.
+
+### Mutant outcomes
+
+| Outcome | Meaning |
+|---|---|
+| **Killed** | At least one test failed — the tests detected the bug. Good. |
+| **Survived** | All tests passed — the mutant was not detected. This is a test gap. |
+| **Timeout** | The test suite took too long, suggesting an infinite loop was introduced. Usually counted as caught. |
+| **Unviable** | The mutant did not compile and is excluded from the score. |
+
+### Score calculation
+
+```
+score = (killed / (killed + survived)) × 100
+```
+
+Timeout mutants count as killed. Unviable mutants are excluded from both the numerator and denominator.
+
+### Reading the Stryker HTML report
+
+The Stryker HTML report presents a file tree on the left. Clicking a source file shows the original code annotated with inline mutation results:
+
+- **Green highlight**: the mutant on this line was killed.
+- **Red highlight**: the mutant survived — investigate whether a test should cover this branch.
+- Each surviving mutant shows exactly what change was made and which tests ran against it.
+
+The summary panel at the top shows the overall score and breaks it down by file, making it easy to find the files with the worst coverage.
+
+### Reading the cargo-mutants output
+
+Open `mutants.out/missed.txt` to see surviving mutants for the smart contracts. Each line identifies the source file, line number, and the exact change that was made. Work through that list to find untested branches or conditions.
+
+The HTML report generated by CI (`mutants.out/html/index.html`) renders the same information in a browser-friendly format.
+
+---
+
+## Improving the Mutation Score
+
+Surviving mutants reveal specific gaps in your test suite. For each surviving mutant:
+
+1. Identify the line and change shown in the report.
+2. Ask: *what input or state would cause a test to exercise this path?*
+3. Write a focused test that asserts the correct behavior for that input.
+4. Re-run the mutation suite to confirm the mutant is now killed.
+
+Avoid the temptation to add assertions that simply mirror the production code. A good test asserts a **business rule** — if the rule is violated (by a mutant), the test must fail.
+
+### Common patterns that leave mutants alive
+
+- Testing only the happy path and ignoring boundary conditions (off-by-one operators like `>` vs `>=`).
+- Asserting that a function was called without checking the value it returned.
+- Missing tests for error branches, early returns, or guard clauses.
+
+---
+
+## CI Workflow Reference
+
+The mutation testing gate runs on every push to `main` and on every pull request:
+
+```
+.github/workflows/mutation-testing.yml
+```
+
+The workflow has three jobs:
+
+| Job | Description |
+|---|---|
+| `backend-mutation` | Runs Stryker in `backend/`; fails if score < 70% |
+| `contracts-mutation` | Runs cargo-mutants in `smart-contracts/`; fails if score < 65% |
+| `mutation-gate` | Aggregator job that fails if either upstream job failed |
+
+HTML reports are uploaded as workflow artifacts (`backend-mutation-report`, `contracts-mutation-report`) with a 14-day retention period. Download them from the **Actions** tab of the failing run to investigate surviving mutants before pushing a fix.
+
+---
+
+## Related Documents
+
+- [E2E Testing](e2e-testing.md)
+- [Frontend Architecture & Conventions](FRONTEND_ARCHITECTURE.md)
+- [CI Workflow](.github/workflows/mutation-testing.yml)
+- [cargo-mutants config](../smart-contracts/mutants.toml)

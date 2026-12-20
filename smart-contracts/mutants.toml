@@ -1,0 +1,14 @@
+# cargo-mutants configuration for ai-net smart contracts
+# Score threshold: 65% (enforced in CI)
+
+[timeout]
+multiplier = 3.0
+minimum = 30
+
+[exclude]
+# Exclude test files and generated code
+files = ["tests/**", "**/test.rs", "**/testutils.rs"]
+
+[features]
+# Run with default features
+default = []
