@@ -1,0 +1,48 @@
+# Prometheus analysis executed between every canary step of the backend
+# Rollout (10% → 30% → 60% → 100%, 5-minute intervals).
+#
+# Success requires BOTH:
+#   - HTTP 5xx error rate ≤ 1%   (failureLimit 0 → any breach fails the run)
+#   - p99 request latency < 500 ms
+#
+# A failed run aborts the Rollout, which auto-rolls back to the stable
+# revision; the abort is also announced in Slack (see
+# infra/argocd/notifications/slack.yaml).
+
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: backend-canary-analysis
+  namespace: ai-net
+spec:
+  args:
+    - name: service
+      value: ai-net-backend-canary
+    - name: interval
+      value: 1m
+  metrics:
+    - name: http-5xx-error-rate
+      interval: "{{args.interval}}"
+      count: 5
+      successCondition: len(result) > 0 && result[0] <= 0.01
+      failureLimit: 0
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring:9090
+          query: |
+            sum(rate(http_requests_total{service="ai-net-backend",status=~"5..",rollouts_role="canary"}[2m]))
+            /
+            clamp_min(sum(rate(http_requests_total{service="ai-net-backend",rollouts_role="canary"}[2m])), 1)
+    - name: http-p99-latency
+      interval: "{{args.interval}}"
+      count: 5
+      successCondition: len(result) > 0 && result[0] < 0.5
+      failureLimit: 0
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring:9090
+          query: |
+            histogram_quantile(
+              0.99,
+              sum(rate(http_request_duration_seconds_bucket{service="ai-net-backend",rollouts_role="canary"}[5m])) by (le)
+            )
