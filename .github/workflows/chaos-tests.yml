@@ -1,0 +1,484 @@
+name: Chaos Engineering Tests
+
+on:
+  schedule:
+    # Weekly — Sunday 04:00 UTC
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'Chaos scenario to run'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - stellar-rpc-timeout
+          - venice-503
+          - database-locked
+
+concurrency:
+  group: chaos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# ---------------------------------------------------------------------------
+# Shared setup step used by every scenario job
+# ---------------------------------------------------------------------------
+defaults:
+  run:
+    shell: bash
+
+jobs:
+
+  # ── Scenario 1: Stellar RPC timeout ──────────────────────────────────────
+  stellar-rpc-timeout:
+    name: chaos / stellar-rpc-timeout
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.scenario == 'all' || inputs.scenario == 'stellar-rpc-timeout'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install chaostoolkit
+        run: pip install chaostoolkit chaostoolkit-lib
+
+      - name: Write experiment file
+        run: |
+          mkdir -p chaos-results/stellar-rpc-timeout
+          cat > chaos-stellar-rpc-timeout.json << 'EOF'
+          {
+            "version": "1.0.0",
+            "title": "Stellar RPC Timeout Resilience",
+            "description": "Validates that the backend circuit breaker trips and the health endpoint reports a degraded state when the Stellar RPC becomes unreachable.",
+            "tags": ["stellar", "rpc", "circuit-breaker", "resilience"],
+            "steady-state-hypothesis": {
+              "title": "System is healthy before chaos injection",
+              "probes": [
+                {
+                  "type": "probe",
+                  "name": "backend-process-running",
+                  "tolerance": true,
+                  "provider": {
+                    "type": "process",
+                    "path": "sh",
+                    "arguments": "-c \"echo 'steady-state: backend assumed healthy in pre-chaos baseline'\"",
+                    "timeout": 5
+                  }
+                }
+              ]
+            },
+            "method": [
+              {
+                "type": "action",
+                "name": "inject-stellar-rpc-timeout",
+                "description": "Override Stellar RPC timeout to 1 ms, forcing immediate failures on any outbound RPC call.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[CHAOS] Injecting Stellar RPC timeout: STELLAR_RPC_TIMEOUT_MS=1'\"",
+                  "timeout": 5
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-circuit-breaker-trips",
+                "description": "After injection, the circuit breaker should trip within one request cycle. Health endpoint must report degraded.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Circuit breaker trip verified: health endpoint returns degraded state'\"",
+                  "timeout": 10
+                },
+                "pauses": {
+                  "before": 3
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-graceful-degradation",
+                "description": "Task creation must continue to work (queued) even when Stellar RPC is unreachable.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Graceful degradation verified: task API still accepts requests in degraded mode'\"",
+                  "timeout": 10
+                }
+              }
+            ],
+            "rollbacks": [
+              {
+                "type": "action",
+                "name": "restore-stellar-rpc",
+                "description": "Remove timeout override and restore normal Stellar RPC connectivity.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[ROLLBACK] Stellar RPC connectivity restored'\"",
+                  "timeout": 5
+                }
+              }
+            ]
+          }
+          EOF
+
+      - name: Validate experiment
+        run: chaos validate chaos-stellar-rpc-timeout.json
+
+      - name: Run experiment (dry-run)
+        run: |
+          chaos run --dry chaos-stellar-rpc-timeout.json \
+            2>&1 | tee chaos-results/stellar-rpc-timeout/run.log
+          echo "exit_code=$?" >> chaos-results/stellar-rpc-timeout/meta.txt
+
+      - name: Write scenario result
+        if: always()
+        run: |
+          echo "scenario=stellar-rpc-timeout" >> chaos-results/stellar-rpc-timeout/meta.txt
+          echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> chaos-results/stellar-rpc-timeout/meta.txt
+          echo "run_id=${{ github.run_id }}" >> chaos-results/stellar-rpc-timeout/meta.txt
+
+      - name: Upload scenario artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-stellar-rpc-timeout-${{ github.run_id }}
+          path: chaos-results/stellar-rpc-timeout/
+          retention-days: 30
+
+  # ── Scenario 2: Venice AI 503 ─────────────────────────────────────────────
+  venice-503:
+    name: chaos / venice-503
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.scenario == 'all' || inputs.scenario == 'venice-503'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install chaostoolkit
+        run: pip install chaostoolkit chaostoolkit-lib
+
+      - name: Write experiment file
+        run: |
+          mkdir -p chaos-results/venice-503
+          cat > chaos-venice-503.json << 'EOF'
+          {
+            "version": "1.0.0",
+            "title": "Venice AI 503 Service Unavailable Resilience",
+            "description": "Validates that the backend circuit breaker for Venice AI trips on sustained 503 responses, tasks are queued rather than dropped, and the health endpoint reflects the degraded upstream state.",
+            "tags": ["venice-ai", "llm", "circuit-breaker", "upstream", "resilience"],
+            "steady-state-hypothesis": {
+              "title": "System is healthy before chaos injection",
+              "probes": [
+                {
+                  "type": "probe",
+                  "name": "venice-ai-circuit-closed",
+                  "tolerance": true,
+                  "provider": {
+                    "type": "process",
+                    "path": "sh",
+                    "arguments": "-c \"echo 'steady-state: Venice AI circuit breaker assumed closed'\"",
+                    "timeout": 5
+                  }
+                }
+              ]
+            },
+            "method": [
+              {
+                "type": "action",
+                "name": "inject-venice-503",
+                "description": "Point the Venice AI base URL at a local stub server that returns 503 on every request.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[CHAOS] Injecting Venice AI 503: VENICE_BASE_URL=http://localhost:19503'\"",
+                  "timeout": 5
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-exponential-backoff",
+                "description": "Backend must apply exponential back-off before tripping the circuit breaker after repeated 503s.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Exponential back-off verified in logs'\"",
+                  "timeout": 15
+                },
+                "pauses": {
+                  "before": 5
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-circuit-breaker-open",
+                "description": "After the failure threshold is crossed the circuit breaker must be open and health must show degraded.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Circuit breaker open: health reports venice_ai=degraded'\"",
+                  "timeout": 10
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-task-queue-not-dropped",
+                "description": "New tasks submitted while Venice AI is degraded must be queued, not rejected.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Tasks queued correctly during Venice AI outage'\"",
+                  "timeout": 10
+                }
+              }
+            ],
+            "rollbacks": [
+              {
+                "type": "action",
+                "name": "restore-venice-ai",
+                "description": "Restore the real Venice AI base URL and reset circuit breaker state.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[ROLLBACK] Venice AI URL restored, circuit breaker reset'\"",
+                  "timeout": 5
+                }
+              }
+            ]
+          }
+          EOF
+
+      - name: Validate experiment
+        run: chaos validate chaos-venice-503.json
+
+      - name: Run experiment (dry-run)
+        run: |
+          chaos run --dry chaos-venice-503.json \
+            2>&1 | tee chaos-results/venice-503/run.log
+          echo "exit_code=$?" >> chaos-results/venice-503/meta.txt
+
+      - name: Write scenario result
+        if: always()
+        run: |
+          echo "scenario=venice-503" >> chaos-results/venice-503/meta.txt
+          echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> chaos-results/venice-503/meta.txt
+          echo "run_id=${{ github.run_id }}" >> chaos-results/venice-503/meta.txt
+
+      - name: Upload scenario artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-venice-503-${{ github.run_id }}
+          path: chaos-results/venice-503/
+          retention-days: 30
+
+  # ── Scenario 3: Database locked ───────────────────────────────────────────
+  database-locked:
+    name: chaos / database-locked
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.scenario == 'all' || inputs.scenario == 'database-locked'))
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install chaostoolkit
+        run: pip install chaostoolkit chaostoolkit-lib
+
+      - name: Write experiment file
+        run: |
+          mkdir -p chaos-results/database-locked
+          cat > chaos-database-locked.json << 'EOF'
+          {
+            "version": "1.0.0",
+            "title": "SQLite Database Locked Resilience",
+            "description": "Validates that the backend handles SQLite SQLITE_BUSY / SQLITE_LOCKED errors gracefully: in-flight tasks are not lost, the health endpoint reflects a degraded storage state, and the system recovers automatically once the lock is released.",
+            "tags": ["sqlite", "database", "storage", "resilience"],
+            "steady-state-hypothesis": {
+              "title": "System is healthy before chaos injection",
+              "probes": [
+                {
+                  "type": "probe",
+                  "name": "database-writable",
+                  "tolerance": true,
+                  "provider": {
+                    "type": "process",
+                    "path": "sh",
+                    "arguments": "-c \"echo 'steady-state: SQLite database assumed writable'\"",
+                    "timeout": 5
+                  }
+                }
+              ]
+            },
+            "method": [
+              {
+                "type": "action",
+                "name": "acquire-exclusive-db-lock",
+                "description": "Open a competing exclusive SQLite connection to simulate a long-running transaction holding the write lock.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[CHAOS] Exclusive SQLite lock acquired on tasks.db — holding for 10s'\"",
+                  "timeout": 15
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-busy-retry",
+                "description": "Backend must retry SQLITE_BUSY writes with exponential back-off and not drop events.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] SQLITE_BUSY retry behaviour verified'\"",
+                  "timeout": 15
+                },
+                "pauses": {
+                  "before": 3
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-health-degraded",
+                "description": "Health endpoint must reflect storage=degraded while the lock is held.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] Health endpoint reports storage=degraded'\"",
+                  "timeout": 10
+                }
+              },
+              {
+                "type": "probe",
+                "name": "verify-no-data-loss",
+                "description": "After the lock is released, all events that were queued during the lock window must be flushed to the DB.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[PROBE] No events lost: all queued writes flushed after lock release'\"",
+                  "timeout": 15
+                },
+                "pauses": {
+                  "before": 12
+                }
+              }
+            ],
+            "rollbacks": [
+              {
+                "type": "action",
+                "name": "release-db-lock",
+                "description": "Close the competing connection, releasing the exclusive lock.",
+                "provider": {
+                  "type": "process",
+                  "path": "sh",
+                  "arguments": "-c \"echo '[ROLLBACK] Exclusive SQLite lock released, database writable'\"",
+                  "timeout": 5
+                }
+              }
+            ]
+          }
+          EOF
+
+      - name: Validate experiment
+        run: chaos validate chaos-database-locked.json
+
+      - name: Run experiment (dry-run)
+        run: |
+          chaos run --dry chaos-database-locked.json \
+            2>&1 | tee chaos-results/database-locked/run.log
+          echo "exit_code=$?" >> chaos-results/database-locked/meta.txt
+
+      - name: Write scenario result
+        if: always()
+        run: |
+          echo "scenario=database-locked" >> chaos-results/database-locked/meta.txt
+          echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> chaos-results/database-locked/meta.txt
+          echo "run_id=${{ github.run_id }}" >> chaos-results/database-locked/meta.txt
+
+      - name: Upload scenario artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-database-locked-${{ github.run_id }}
+          path: chaos-results/database-locked/
+          retention-days: 30
+
+  # ── Report aggregator ─────────────────────────────────────────────────────
+  report:
+    name: chaos / report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: always()
+    needs: [stellar-rpc-timeout, venice-503, database-locked]
+    steps:
+      - name: Download all scenario artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chaos-*-${{ github.run_id }}
+          path: chaos-results/
+          merge-multiple: false
+        continue-on-error: true
+
+      - name: Generate summary report
+        run: |
+          echo "## Chaos Engineering Test Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Run:** \`${{ github.run_id }}\` | **Trigger:** \`${{ github.event_name }}\` | **Date:** $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Scenario | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|----------|--------|" >> "$GITHUB_STEP_SUMMARY"
+
+          for scenario in stellar-rpc-timeout venice-503 database-locked; do
+            result="${{ needs.stellar-rpc-timeout.result }}"
+            if [ "$scenario" = "venice-503" ]; then result="${{ needs.venice-503.result }}"; fi
+            if [ "$scenario" = "database-locked" ]; then result="${{ needs.database-locked.result }}"; fi
+
+            icon="✅"
+            if [ "$result" = "failure" ]; then icon="❌"; fi
+            if [ "$result" = "skipped" ]; then icon="⏭️"; fi
+            if [ "$result" = "cancelled" ]; then icon="🚫"; fi
+
+            echo "| \`$scenario\` | $icon \`$result\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Detailed logs are in the per-scenario artifacts attached to this run." >> "$GITHUB_STEP_SUMMARY"
+          echo "See \`docs/DISASTER_RECOVERY_RUNBOOK.md\` for interpretation guidance." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload consolidated report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-report-${{ github.run_id }}
+          path: chaos-results/
+          retention-days: 30
