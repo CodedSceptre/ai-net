@@ -1,0 +1,135 @@
+name: Staging Smoke Tests
+
+# Triggered automatically after every completed "Staging Deployment" run.
+# Only the success branch actually executes the smoke tests (see the job `if`
+# below); a failed or cancelled deploy is skipped cleanly.
+on:
+  workflow_run:
+    workflows: ["Staging Deployment"]
+    types: [completed]
+
+permissions:
+  contents: read
+  deployments: write # create Deployment records and post status checks
+  statuses: write # write commit statuses visible on PRs
+
+jobs:
+  smoke-tests:
+    name: Run smoke tests against staging
+    runs-on: ubuntu-latest
+    # Node 22 LTS ships built-in fetch; no extra install needed.
+    timeout-minutes: 10
+    # Only proceed when the triggering deployment workflow actually succeeded.
+    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+
+    steps:
+      # ── Checkout ─────────────────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Pin to the exact SHA that was deployed — not main tip.
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      # ── Node setup ───────────────────────────────────────────────────────────
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # ── Create GitHub Deployment record ──────────────────────────────────────
+      - name: Create GitHub Deployment
+        id: deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: deployment } = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo:  context.repo.repo,
+              ref:   context.payload.workflow_run.head_sha,
+              environment:       'staging-smoke',
+              description:       'Post-deploy smoke test run',
+              auto_merge:        false,
+              required_contexts: [],   // skip branch-protection checks for this internal env
+              transient_environment: true,
+            });
+            core.setOutput('deployment_id', String(deployment.id));
+            console.log(`Created deployment ${deployment.id}`);
+
+      # ── Mark in-progress ─────────────────────────────────────────────────────
+      - name: Mark deployment in-progress
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner:         context.repo.owner,
+              repo:          context.repo.repo,
+              deployment_id: Number('${{ steps.deployment.outputs.deployment_id }}'),
+              state:         'in_progress',
+              description:   'Smoke tests are running…',
+            });
+
+      # ── Run smoke tests ───────────────────────────────────────────────────────
+      - name: Run smoke tests
+        id: smoke
+        env:
+          STAGING_URL: ${{ vars.STAGING_BACKEND_URL || 'http://localhost:3000' }}
+        run: node staging/smoke-tests/smoke.mjs
+
+      # ── Post success status ───────────────────────────────────────────────────
+      - name: Post deployment success status
+        if: ${{ success() }}
+        uses: actions/github-script@v7
+        env:
+          STAGING_FRONTEND_URL: ${{ vars.STAGING_FRONTEND_URL || '' }}
+        with:
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner:           context.repo.owner,
+              repo:            context.repo.repo,
+              deployment_id:   Number('${{ steps.deployment.outputs.deployment_id }}'),
+              state:           'success',
+              description:     'All smoke tests passed ✅',
+              environment_url: process.env.STAGING_FRONTEND_URL || undefined,
+              log_url:         `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });
+
+      # ── Post failure status ───────────────────────────────────────────────────
+      - name: Post deployment failure status
+        if: ${{ failure() }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.repos.createDeploymentStatus({
+              owner:         context.repo.owner,
+              repo:          context.repo.repo,
+              deployment_id: Number('${{ steps.deployment.outputs.deployment_id }}'),
+              state:         'failure',
+              description:   'Smoke tests failed — promotion to production blocked ❌',
+              log_url:       `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+            });
+
+      # ── Block production promotion ────────────────────────────────────────────
+      - name: Block production promotion on smoke-test failure
+        if: ${{ failure() }}
+        run: |
+          echo "::error title=Smoke Tests Failed::One or more staging smoke tests failed." \
+               "Production promotion is blocked until all smoke tests pass." \
+               "See the run log above for details."
+          exit 1
+
+      # ── Step summary ──────────────────────────────────────────────────────────
+      - name: Write job summary
+        if: ${{ always() }}
+        run: |
+          if [[ "${{ steps.smoke.outcome }}" == "success" ]]; then
+            echo "## ✅ Staging smoke tests passed" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## ❌ Staging smoke tests FAILED" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Field | Value |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Commit | \`${{ github.event.workflow_run.head_sha }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Triggering run | [${{ github.event.workflow_run.id }}](${{ github.event.workflow_run.html_url }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Staging backend | \`${{ vars.STAGING_BACKEND_URL || 'http://localhost:3000' }}\` |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Deployment ID | \`${{ steps.deployment.outputs.deployment_id }}\` |" >> "$GITHUB_STEP_SUMMARY"

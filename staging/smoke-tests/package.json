@@ -1,0 +1,13 @@
+{
+  "name": "@ai-net/smoke-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Staging smoke tests for ai-net — zero external dependencies",
+  "type": "module",
+  "scripts": {
+    "smoke": "node smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
