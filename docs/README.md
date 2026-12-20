@@ -5,6 +5,7 @@ Use these docs as the navigation entry point for implementation and operations w
 | Document | Purpose |
 |---|---|
 | [Architecture](architecture/index.md) | System context, Mermaid diagrams, task lifecycle, payment/escrow sequence, layer responsibilities, and test map |
+| [Architecture Decision Records](adr/README.md) | ADR index — why the core design choices were made |
 | [Design System](design-system.md) | Frontend semantic tokens, theme model, and component conventions |
 | [REST API Reference](API_REFERENCE.md) | Public API endpoints, schemas, errors, and examples |
 | [Node Operators Guide](NODE_OPERATORS_GUIDE.md) | Production/testnet node setup, secrets, deployment, monitoring, backup, and troubleshooting |
