@@ -1,0 +1,78 @@
+# AlertManager-sourced SLO alert rules for ai-net
+# Loaded by Prometheus (rule_files) when running the monitoring Docker Compose profile.
+#
+# These rules complement monitoring/alert-rules.yml with stricter SLO thresholds
+# and enriched annotations (runbook URLs, dashboard links).
+
+groups:
+  - name: ai-net-slo
+    interval: 60s
+    rules:
+      # ── SLO 1: HTTP 5xx error rate > 1 % (5-minute window) ──────────────────
+      - alert: SLOHttpErrorRateBreached
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total[5m]))
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+          slo: http_error_rate
+        annotations:
+          summary: "SLO breach: HTTP 5xx error rate > 1 %"
+          description: >-
+            The HTTP 5xx error rate has exceeded 1 % of total requests over the
+            last 5 minutes. Current value: {{ $value | humanizePercentage }}.
+          runbook_url: "https://github.com/CodedSceptre/ai-net/blob/main/docs/MONITORING_GUIDE.md#slo-http-error-rate"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      # ── SLO 2: p99 latency > 500 ms (5-minute window) ───────────────────────
+      - alert: SLOHttpLatencyP99Breached
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          slo: http_latency_p99
+        annotations:
+          summary: "SLO breach: p99 HTTP latency > 500 ms"
+          description: >-
+            99th-percentile HTTP response latency has exceeded 500 ms over the
+            last 5 minutes. Current p99: {{ $value | humanizeDuration }}.
+          runbook_url: "https://github.com/CodedSceptre/ai-net/blob/main/docs/MONITORING_GUIDE.md#slo-latency"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      # ── SLO 3: Task queue depth > 100 ───────────────────────────────────────
+      - alert: SLOTaskQueueDepthBreached
+        expr: ainet_queue_pending > 100
+        for: 5m
+        labels:
+          severity: warning
+          slo: task_queue_depth
+        annotations:
+          summary: "SLO breach: task queue depth > 100"
+          description: >-
+            The pending task queue has more than 100 items for over 5 minutes.
+            Current depth: {{ $value }}.
+          runbook_url: "https://github.com/CodedSceptre/ai-net/blob/main/docs/MONITORING_GUIDE.md#slo-queue-depth"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"
+
+      # ── Escalation: critical when queue is severely backed up ────────────────
+      - alert: SLOTaskQueueDepthCritical
+        expr: ainet_queue_pending > 500
+        for: 2m
+        labels:
+          severity: critical
+          slo: task_queue_depth
+        annotations:
+          summary: "Critical: task queue depth > 500"
+          description: >-
+            The pending task queue has exceeded 500 items for 2 minutes.
+            Current depth: {{ $value }}.
+          runbook_url: "https://github.com/CodedSceptre/ai-net/blob/main/docs/MONITORING_GUIDE.md#slo-queue-depth"
+          dashboard_url: "http://localhost:3001/d/ai-net/ai-net-observability"

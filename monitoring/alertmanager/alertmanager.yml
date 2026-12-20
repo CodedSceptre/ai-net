@@ -1,0 +1,60 @@
+# AlertManager configuration for ai-net
+# Receives alerts from Prometheus and routes them to Slack (#ai-net-alerts).
+#
+# Required environment variables:
+#   SLACK_WEBHOOK_URL — Incoming Webhook URL from https://api.slack.com/apps
+
+global:
+  resolve_timeout: 5m
+  slack_api_url: "${SLACK_WEBHOOK_URL}" # injected at runtime via env var
+
+# Inhibition rules: suppress warning-level alerts when a critical one fires for
+# the same alertname, so on-call is not double-paged.
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity="warning"
+    equal: [alertname]
+
+route:
+  receiver: slack-ai-net-alerts
+  group_by: [alertname, severity]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+  routes:
+    # Critical alerts page immediately with a shorter repeat.
+    - matchers:
+        - severity="critical"
+      receiver: slack-ai-net-alerts
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: false
+
+    # Warning alerts follow the default route timing.
+    - matchers:
+        - severity="warning"
+      receiver: slack-ai-net-alerts
+      continue: false
+
+receivers:
+  - name: slack-ai-net-alerts
+    slack_configs:
+      - channel: "#ai-net-alerts"
+        send_resolved: true
+        title: '{{ if eq .Status "firing" }}🔥{{ else }}✅{{ end }} [{{ .Status | toUpper }}] {{ .CommonAnnotations.summary }}'
+        text: |
+          {{ range .Alerts }}
+          *Alert:* {{ .Annotations.summary }}
+          *Severity:* {{ .Labels.severity }}
+          *Description:* {{ .Annotations.description }}
+          *Runbook:* {{ .Annotations.runbook_url | default "https://github.com/CodedSceptre/ai-net/blob/main/docs/MONITORING_GUIDE.md" }}
+          *Started:* {{ .StartsAt | humanizeTimestamp }}
+          {{ end }}
+        footer: "ai-net monitoring | <https://github.com/CodedSceptre/ai-net|GitHub>"
+        icon_emoji: ":bell:"
+        username: "ai-net AlertManager"
+
+templates: []

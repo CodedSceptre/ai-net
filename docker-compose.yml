@@ -1,4 +1,4 @@
-version: '3.9'
+version: "3.9"
 
 services:
   stellar-standalone:
@@ -7,7 +7,7 @@ services:
     command: --standalone --enable-soroban-rpc
     environment:
       STELLAR_NETWORK: standalone
-      ENABLE_SOROBAN_RPC: 'true'
+      ENABLE_SOROBAN_RPC: "true"
       NETWORK_PASSPHRASE: "Standalone Network ; February 2017"
     ports:
       - "8000:8000"
@@ -72,7 +72,7 @@ services:
       STELLAR_HORIZON_URL: http://stellar-standalone:8000
       SOROBAN_RPC_URL: http://stellar-standalone:8000/soroban/rpc
       VENICE_API_KEY: ${VENICE_API_KEY:-mock_local_key}
-      SKIP_STELLAR_ACCOUNT_VERIFY: 'true'
+      SKIP_STELLAR_ACCOUNT_VERIFY: "true"
       ALLOWED_ORIGINS: http://localhost:5173
     ports:
       - "3000:3000"
@@ -89,7 +89,11 @@ services:
       contract-deployer:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000/health').then(() => process.exit(0)).catch(() => process.exit(1))\" || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://localhost:3000/health'').then(() => process.exit(0)).catch(() => process.exit(1))" || exit 1',
+        ]
       interval: 10s
       timeout: 5s
       retries: 15
@@ -106,7 +110,7 @@ services:
       VITE_API_BASE_URL: http://localhost:3000
       VITE_STELLAR_NETWORK: standalone
       VITE_SOROBAN_RPC_URL: http://localhost:8000/soroban/rpc
-      CHOKIDAR_USEPOLLING: 'true'
+      CHOKIDAR_USEPOLLING: "true"
     ports:
       - "5173:5173"
     volumes:
@@ -117,7 +121,11 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:5173').then(() => process.exit(0)).catch(() => process.exit(1))\" || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          'node -e "fetch(''http://localhost:5173'').then(() => process.exit(0)).catch(() => process.exit(1))" || exit 1',
+        ]
       interval: 10s
       timeout: 5s
       retries: 15
@@ -142,18 +150,23 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - ./monitoring/alertmanager/rules.yml:/etc/prometheus/alertmanager-rules.yml:ro
       - prometheus_data:/prometheus
     command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--storage.tsdb.retention.time=15d'
-      - '--web.enable-lifecycle'
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=15d"
+      - "--web.enable-lifecycle"
     depends_on:
       backend:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -178,7 +191,38 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3000/api/health || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:3000/api/health || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: ai-net-alertmanager
+    profiles: [monitoring]
+    ports:
+      - "9093:9093"
+    environment:
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-https://hooks.slack.com/services/PLACEHOLDER}
+    volumes:
+      - ./monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./monitoring/alertmanager/rules.yml:/etc/alertmanager/rules.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      - "--web.listen-address=:9093"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:9093/-/healthy || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -189,4 +233,6 @@ volumes:
   prometheus_data:
     driver: local
   grafana_data:
+    driver: local
+  alertmanager_data:
     driver: local
