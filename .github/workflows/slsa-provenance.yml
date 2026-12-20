@@ -1,0 +1,127 @@
+name: SLSA Provenance
+
+on:
+  release:
+    types: [published]
+
+permissions: {} # each job declares its own minimal permissions
+
+jobs:
+  # ── Collect release asset hashes ───────────────────────────────────────────
+  hash-assets:
+    name: Hash release assets
+    runs-on: ubuntu-latest
+    outputs:
+      hashes: ${{ steps.hash.outputs.hashes }}
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Create build artifacts
+        run: |
+          mkdir -p dist
+          # Record the git ref and SHA as lightweight artifacts
+          echo "${{ github.event.release.tag_name }}" > dist/VERSION
+          echo "${{ github.sha }}"                    > dist/COMMIT_SHA
+          tar -czf "dist/source-${{ github.event.release.tag_name }}.tar.gz" \
+            --exclude='.git' --exclude='node_modules' --exclude='dist' .
+
+      - name: Generate SHA-256 hashes
+        id: hash
+        run: |
+          cd dist
+          SHA256=$(sha256sum -- * | base64 -w0)
+          echo "hashes=${SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist/
+
+  # ── SLSA Level 3 provenance (satisfies Level 2 requirement) ───────────────
+  provenance:
+    name: Generate SLSA provenance
+    needs: [hash-assets]
+    permissions:
+      actions: read # read workflow run for subject digest
+      id-token: write # OIDC token for Sigstore
+      contents: write # upload attestation to release
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
+    with:
+      base64-subjects: "${{ needs.hash-assets.outputs.hashes }}"
+      upload-assets: true
+      upload-tag-name: ${{ github.event.release.tag_name }}
+
+  # ── Container image signing and provenance via cosign ─────────────────────
+  sign-container:
+    name: Sign and attest container image
+    runs-on: ubuntu-latest
+    needs: []
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing via Sigstore OIDC
+
+    steps:
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sign and attest backend container image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}/backend:${{ github.event.release.tag_name }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          # Resolve the image digest
+          DIGEST=$(docker buildx imagetools inspect "${IMAGE}" \
+            --format '{{.Manifest.Digest}}' 2>/dev/null || echo "")
+
+          if [[ -z "${DIGEST}" ]]; then
+            echo "::notice::Image ${IMAGE} not found in registry. Skipping cosign. Run the release Docker build job first."
+            exit 0
+          fi
+
+          echo "Signing ${IMAGE}@${DIGEST}"
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+
+          echo "Attaching SLSA provenance attestation"
+          PREDICATE=$(printf '{
+            "buildType": "https://slsa.dev/provenance/v0.2",
+            "builder": {
+              "id": "https://github.com/%s/actions/runs/%s"
+            },
+            "metadata": {
+              "buildInvocationId": "%s/%s",
+              "completeness": {
+                "parameters": false,
+                "environment": false,
+                "materials": false
+              }
+            },
+            "invocation": {
+              "configSource": {
+                "uri": "git+https://github.com/%s@%s",
+                "digest": {"sha1": "%s"},
+                "entryPoint": ".github/workflows/slsa-provenance.yml"
+              }
+            }
+          }' "${REPO}" "${RUN_ID}" "${RUN_ID}" "${RUN_ATTEMPT}" "${REPO}" "${SHA}" "${SHA}")
+
+          cosign attest --yes --type slsaprovenance \
+            --predicate <(echo "${PREDICATE}") \
+            "${IMAGE}@${DIGEST}"

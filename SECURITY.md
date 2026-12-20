@@ -11,13 +11,44 @@ Please report suspected vulnerabilities privately instead of opening a public is
 
 ## Severity Targets
 
-| Severity | Examples | Target |
-| --- | --- | --- |
-| Critical | Fund loss, private key exposure, remote code execution | Patch or mitigation within 48 hours |
-| High | Auth bypass, task tampering, payment reconciliation bypass | Patch within 7 days |
-| Medium | Privilege confusion, sensitive metadata leakage | Patch within 30 days |
-| Low | Hardening gaps, low-impact information disclosure | Next regular release |
+| Severity | Examples                                                   | Target                              |
+| -------- | ---------------------------------------------------------- | ----------------------------------- |
+| Critical | Fund loss, private key exposure, remote code execution     | Patch or mitigation within 48 hours |
+| High     | Auth bypass, task tampering, payment reconciliation bypass | Patch within 7 days                 |
+| Medium   | Privilege confusion, sensitive metadata leakage            | Patch within 30 days                |
+| Low      | Hardening gaps, low-impact information disclosure          | Next regular release                |
 
 ## Coordinated Release
 
 Security fixes should include tests, migration notes when state changes, and a short advisory that avoids publishing exploit-ready payloads until users have had time to update.
+
+## Artifact Verification
+
+ai-net release artifacts include SLSA Level 2 build provenance. Verifying artifacts before deployment confirms they were built by the official CI pipeline and have not been tampered with.
+
+### Verify a container image
+
+```bash
+cosign verify \
+  --certificate-identity \
+    "https://github.com/CodedSceptre/ai-net/.github/workflows/slsa-provenance.yml@refs/heads/main" \
+  --certificate-oidc-issuer \
+    "https://token.actions.githubusercontent.com" \
+  "ghcr.io/CodedSceptre/ai-net/backend:<version>"
+```
+
+### Verify a release asset
+
+```bash
+# Download the asset and provenance file from the GitHub Release
+gh release download <version> --repo CodedSceptre/ai-net \
+  --pattern "source-<version>.tar.gz" \
+  --pattern "*.intoto.jsonl"
+
+slsa-verifier verify-artifact "source-<version>.tar.gz" \
+  --provenance-path "multiple.intoto.jsonl" \
+  --source-uri "github.com/CodedSceptre/ai-net" \
+  --source-tag "<version>"
+```
+
+Full verification steps and tool installation instructions are in [docs/CONTAINER_SIGNING.md](docs/CONTAINER_SIGNING.md).
