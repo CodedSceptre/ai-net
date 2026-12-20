@@ -4,6 +4,11 @@
  * Initializes all agents and starts the HTTP/WebSocket server.
  */
 
+// OpenTelemetry MUST be imported before every other backend module so the
+// sdk-node auto-instrumentations patch http/express/undici before Node caches
+// them (see docs/MONITORING_GUIDE.md). No-ops without OTEL_* configuration.
+import "./telemetry/startup";
+
 import { createApp } from "./api/app";
 import { initializeAgents, globalAgentRegistry } from "./agents";
 import { startAgentSync, stopAgentSync } from "./registry/sync";

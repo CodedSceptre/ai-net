@@ -1,0 +1,33 @@
+# Grafana datasource provisioning — Tempo.
+#
+# Mounted at /etc/grafana/provisioning/datasources/tempo.yml by
+# docker-compose.yml. `uid: tempo` is referenced by the pre-built dashboard in
+# monitoring/grafana/dashboards/ai-net-traces.json.
+
+apiVersion: 1
+
+deleteDatasources:
+  - name: Tempo
+    orgId: 1
+
+datasources:
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    orgId: 1
+    url: http://tempo:3200
+    isDefault: false
+    editable: true
+    jsonData:
+      httpMethod: GET
+      tracesToMetrics:
+        datasourceUid: prometheus
+      serviceMap:
+        datasourceUid: prometheus
+      search:
+        hide: false
+      nodeGraph:
+        enabled: true
+      lokiSearch:
+        datasourceUid: loki
