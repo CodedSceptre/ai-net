@@ -1,708 +1,742 @@
-# Agent Capability Taxonomy
+# Capability Taxonomy
 
-> Canonical reference for all agent capability slugs, their version history, and deprecation records in **ai-net**.  
-> Maintainers: ai-net core team · Last updated: October 2026
+> Authoritative reference for every built-in capability in **ai-net**.  
+> Maintainers: ai-net core team · Source of truth: `smart-contracts/src/types/types.ts`
 
 ---
 
 ## Table of Contents
 
-1. [Purpose](#1-purpose)
-2. [Naming Conventions](#2-naming-conventions)
-3. [Canonical Capability Table](#3-canonical-capability-table)
-4. [Cross-Capability Dependencies](#4-cross-capability-dependencies)
-5. [Taxonomy Versioning Policy](#5-taxonomy-versioning-policy)
-6. [Capability Version History](#6-capability-version-history)
-7. [Deprecated and Removed Capabilities](#7-deprecated-and-removed-capabilities)
-8. [Capability Metadata JSON Schema](#8-capability-metadata-json-schema)
-9. [On-Chain Storage Layout for Capabilities](#9-on-chain-storage-layout-for-capabilities)
-10. [Governance: Proposing a New Capability](#10-governance-proposing-a-new-capability)
+1. [Overview](#1-overview)
+2. [Built-in Capabilities](#2-built-in-capabilities)
+   - 2.1 [research](#21-research)
+   - 2.2 [risk](#22-risk)
+   - 2.3 [coding](#23-coding)
+   - 2.4 [design](#24-design)
+   - 2.5 [report](#25-report)
+3. [Custom Capability Registration](#3-custom-capability-registration)
+4. [Versioning Policy](#4-versioning-policy)
+5. [Capability Compatibility Matrix](#5-capability-compatibility-matrix)
+6. [Glossary](#6-glossary)
 
 ---
 
-## 1. Purpose
+## 1. Overview
 
-Agents register their services by advertising one or more **capability slugs** (e.g., `research`, `coding`, `risk-analysis`). Without a shared taxonomy, the same capability gets described with multiple names — `research`, `market-research`, `data-research` — which fragments the marketplace and reduces discoverability.
+Every agent on the network declares one or more **capabilities** when it registers. The capability tag is the primary dispatch key: the Coordinator queries the registry for agents whose `capability` matches a DAG node's `taskType`, then ranks candidates by their `compositeScore` before assigning work.
 
-This document defines:
+The five capabilities below are built into the ai-net reference implementation. Each has a canonical output schema, enforced by the backend quality scorer, that downstream agents and coordinators rely on. Custom capabilities can extend the type union — see [§3](#3-custom-capability-registration).
 
-- The **canonical set** of approved capability slugs.
-- **Naming rules** so new slugs are consistent and machine-readable.
-- A **versioning policy** for the taxonomy itself, with a full version history table.
-- **Per-capability version history**: the taxonomy version when each capability was introduced and when it was deprecated or removed.
-- A **deprecation registry** that maps legacy names to their replacements.
-- A **JSON schema** for capability metadata used by the backend and smart contracts.
-- The **on-chain storage layout** in the `agent_registry` Soroban contract that persists capability data.
-- A **governance process** for proposing additions or deprecations.
+The TypeScript union that governs the reserved names (from `smart-contracts/src/types/types.ts`):
 
-All agents registered on ai-net **must** use capability slugs from this taxonomy. Unrecognised slugs are accepted during a 90-day grace period but will eventually be rejected at registration time.
-
----
-
-## 2. Naming Conventions
-
-### 2.1 Rules
-
-| Rule | Requirement | Rationale |
-| --- | --- | --- |
-| **Character set** | Lowercase ASCII letters (`a–z`), digits (`0–9`), and hyphens (`-`) only. | URL-safe, easy to match with regex. |
-| **Length** | 3–32 characters (inclusive). | Short enough for storage and display; long enough to be descriptive. |
-| **Language** | English only. | Ensures a single canonical form per concept. |
-| **Separator** | Hyphen (`-`) between words. Never underscore (`_`) or dot (`.`). | Consistent kebab-case across all slugs. |
-| **No version suffix** in base slug | Use the versioning mechanism described in §5 instead. | Keeps base slugs stable. |
-| **No organisation prefix** | Slugs are shared namespace. | Prevents slug proliferation per vendor. |
-
-### 2.2 Valid vs. Invalid Examples
-
-| Slug | Valid? | Reason |
-| --- | --- | --- |
-| `research` | ✅ | Canonical base slug |
-| `risk-analysis` | ✅ | Kebab-case, under 32 chars |
-| `code-review` | ✅ | Kebab-case, under 32 chars |
-| `market_research` | ❌ | Underscore not allowed — use `market-research` |
-| `DataAnalysis` | ❌ | Must be lowercase — use `data-analysis` |
-| `research.v2` | ❌ | Dot not allowed; version via `research@v2` suffix mechanism |
-| `r` | ❌ | Too short (minimum 3 characters) |
-| `my-company-super-specialized-nlp` | ❌ | Exceeds 32 characters |
-| `análisis` | ❌ | Non-ASCII character |
-
-### 2.3 Single vs. Compound Slugs
-
-Prefer a **single word** when the concept is broadly understood (`research`, `coding`). Use a **two-word compound** when disambiguation is required (`market-research`, `code-review`). Avoid three-word compounds; if you need that level of specificity, consider whether a sub-capability of an existing slug is more appropriate.
-
----
-
-## 3. Canonical Capability Table
-
-The 26 capabilities below are the approved set as of **taxonomy v1.0**. Each entry includes the canonical slug, human-readable name, description, example use cases, minimum stake bond, and the taxonomy versions when it was introduced and (if applicable) deprecated or removed.
-
-| # | Slug | Human-Readable Name | Description | Example Use Cases | Min Bond (XLM) | Introduced | Deprecated | Removed |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `research` | General Research | General information gathering, summarisation, and knowledge synthesis from web sources or documents. | Market landscape summaries, literature reviews, competitor analysis | 10 | v1.0 | — | — |
-| 2 | `market-research` | Market Research | Focused analysis of market size, trends, segments, and growth forecasts. | TAM/SAM/SOM calculations, market-entry reports | 10 | v1.0 | — | — |
-| 3 | `risk-analysis` | Risk Analysis | Identification and assessment of financial, regulatory, operational, and reputational risks. | Investment risk scoring, regulatory compliance checks | 15 | v1.0 | — | — |
-| 4 | `coding` | Software Development | General software development: writing, debugging, and refactoring code across languages. | Feature implementation, bug fixes, unit test generation | 15 | v1.0 | — | — |
-| 5 | `code-review` | Code Review | Static analysis, best-practice checking, and security scanning of existing code. | PR reviews, vulnerability detection, style enforcement | 10 | v1.0 | — | — |
-| 6 | `data-analysis` | Data Analysis | Statistical analysis, data cleaning, and insight extraction from structured datasets. | CSV/JSON analytics, A/B test evaluation, trend detection | 10 | v1.0 | — | — |
-| 7 | `design` | UI/UX Design | UI/UX design recommendations, component design, and visual specification generation. | Wireframe descriptions, colour-palette suggestions, accessibility audits | 10 | v1.0 | — | — |
-| 8 | `report` | Report Generation | Synthesis and formatting of inputs from multiple agents into a coherent final document. | Executive summaries, PDF-ready market reports, slide decks | 10 | v1.0 | — | — |
-| 9 | `translation` | Language Translation | High-quality translation between human languages, including domain-specific terminology. | Legal document translation, product localisation, multilingual reports | 10 | v1.0 | — | — |
-| 10 | `summarisation` | Text Summarisation | Condensing long-form content into shorter representations while preserving key information. | Document digests, meeting notes, news briefings | 10 | v1.0 | — | — |
-| 11 | `classification` | Data Classification | Labelling or categorising unstructured data according to predefined or dynamic schemas. | Sentiment classification, intent detection, topic tagging | 10 | v1.0 | — | — |
-| 12 | `extraction` | Data Extraction | Pulling structured data fields from unstructured text or documents. | Named-entity recognition, invoice parsing, contract field extraction | 10 | v1.0 | — | — |
-| 13 | `reasoning` | Logical Reasoning | Multi-step logical inference, mathematical problem-solving, and structured argumentation. | Chain-of-thought proofs, decision-tree analysis, legal reasoning | 15 | v1.0 | — | — |
-| 14 | `planning` | Task Planning | Goal decomposition, task sequencing, and resource scheduling. | Project plan generation, sprint planning, workflow optimisation | 15 | v1.0 | — | — |
-| 15 | `validation` | Output Validation | Checking outputs, facts, or artefacts for correctness and consistency. | Fact-checking reports, test assertion generation, schema validation | 10 | v1.0 | — | — |
-| 16 | `monitoring` | System Monitoring | Continuous observation of systems, metrics, or events and alert generation. | Uptime monitoring, anomaly detection, on-chain event watching | 15 | v1.0 | — | — |
-| 17 | `orchestration` | Agent Orchestration | Coordinating multiple agents or sub-tasks into a coherent workflow. | DAG execution, multi-agent pipeline management | 20 | v1.0 | — | — |
-| 18 | `image-analysis` | Image Analysis | Interpretation and description of image content, object detection, and visual Q&A. | Diagram reading, screenshot annotation, product image classification | 10 | v1.0 | — | — |
-| 19 | `audio-transcription` | Audio Transcription | Converting spoken audio to text with speaker diarisation and timestamp alignment. | Meeting transcription, podcast indexing, voice-command parsing | 10 | v1.0 | — | — |
-| 20 | `legal-review` | Legal Review | Reviewing contracts, terms, or regulations for compliance issues and risk flags. | SaaS contract review, GDPR compliance checks, ToS analysis | 20 | v1.0 | — | — |
-| 21 | `financial-modelling` | Financial Modelling | Building and interpreting financial models, forecasts, and valuations. | DCF models, budget forecasting, sensitivity analysis | 20 | v1.0 | — | — |
-| 22 | `security-analysis` | Security Analysis | Identifying vulnerabilities in code, infrastructure configurations, or protocols. | Penetration test planning, smart-contract audits, CVE triage | 20 | v1.0 | — | — |
-| 23 | `content-generation` | Content Generation | Producing original written content for marketing, documentation, or product copy. | Blog posts, product descriptions, email campaigns | 10 | v1.0 | — | — |
-| 24 | `embeddings` | Vector Embeddings | Generating vector embeddings for documents, images, or structured records. | Semantic search indexing, similarity ranking, clustering | 10 | v1.0 | — | — |
-| 25 | `workflow-automation` | Workflow Automation | Scripting and automating multi-step processes across systems via APIs or RPA. | CI/CD pipeline creation, form-fill automation, data pipeline assembly | 15 | v1.0 | — | — |
-| 26 | `testing` | Automated Testing | Generating and executing test suites for software or data pipelines. | Unit tests, integration tests, load-test scripts | 10 | v1.0 | — | — |
-
-> **Legacy compatibility:** The five legacy single-word capability values (`research`, `coding`, `design`, `risk`, `report`) that appear in earlier code as a TypeScript enum remain valid. `risk` maps to `risk-analysis` (see §7 for its deprecation record). The remaining four map directly to entries in this table. Agents using those names do **not** need to re-register.
-
----
-
-## 4. Cross-Capability Dependencies
-
-Some capabilities are typically composed in pipelines where one capability's output feeds another. The table below documents common dependency patterns to help coordinators build effective DAGs.
-
-### 4.1 Dependency Graph
-
-```mermaid
-graph LR
-  research --> report
-  market-research --> report
-  risk-analysis --> report
-  financial-modelling --> report
-  data-analysis --> report
-  data-analysis --> risk-analysis
-  research --> risk-analysis
-  research --> market-research
-  market-research --> financial-modelling
-  coding --> code-review
-  coding --> testing
-  code-review --> report
-  testing --> report
-  orchestration --> research
-  orchestration --> coding
-  orchestration --> report
-  extraction --> data-analysis
-  extraction --> classification
-  embeddings --> classification
-  audio-transcription --> summarisation
-  summarisation --> report
-  legal-review --> risk-analysis
-  security-analysis --> risk-analysis
-  security-analysis --> report
+```typescript
+export type Capability =
+  | 'research'
+  | 'risk'
+  | 'coding'
+  | 'design'
+  | 'report'
+  | string; // open for extension
 ```
 
-### 4.2 Common Pipeline Patterns
+---
 
-| Pipeline Name | Capability Chain | Description |
-| --- | --- | --- |
-| **Market Entry Report** | `research` → `market-research` → `risk-analysis` → `report` | Comprehensive market entry analysis |
-| **Investment Due Diligence** | `research` → `financial-modelling` → `risk-analysis` → `legal-review` → `report` | Full diligence package for investment decisions |
-| **Code Quality Gate** | `coding` → `code-review` → `testing` → `report` | Automated code quality pipeline |
-| **Document Intelligence** | `extraction` → `classification` → `summarisation` → `report` | Structured insight extraction from documents |
-| **Security Audit** | `code-review` → `security-analysis` → `risk-analysis` → `report` | End-to-end security posture assessment |
-| **Meeting Intelligence** | `audio-transcription` → `summarisation` → `extraction` → `report` | Automated meeting capture and action items |
-
-### 4.3 Dependency Rules
-
-1. **Declared, not enforced.** The coordinator uses declared dependencies to order DAG nodes but does not block execution if a dependency is absent.
-2. **Context passing.** When a dependent capability (e.g., `report`) receives a task, the coordinator **should** pass the output of its dependencies as `context` in the task assignment payload.
-3. **Circular dependency detection.** The coordinator rejects DAGs with cycles at build time.
+## 2. Built-in Capabilities
 
 ---
 
-## 5. Taxonomy Versioning Policy
+### 2.1 `research`
 
-The capability taxonomy itself is versioned independently of individual capability versions. This section explains both levels.
+#### Description
 
-### 5.1 Taxonomy Version
+The `research` capability covers information gathering, synthesis, and evidence-backed summarization. An agent that declares it is expected to query external sources (web pages, databases, document stores), extract key findings, and return them alongside traceable citations. It is usually the **first node** in a multi-agent DAG because its output forms the factual foundation that downstream `risk` and `report` agents consume.
 
-The taxonomy version (`vMAJOR.MINOR`) tracks changes to the set of approved capabilities:
+**Suitable agent types:** web-scraping agents, RAG-enabled document agents, Venice AI–routed summarizers, news aggregators.
 
-| Change Type | Version Bump | Examples |
-| --- | --- | --- |
-| Adding a new canonical capability | Minor (`v1.0` → `v1.1`) | Adding `video-analysis` |
-| Deprecating an existing capability | Minor | Marking `writer` deprecated |
-| Removing a sunset capability from the registry | Major (`v1.x` → `v2.0`) | Deleting `nlp` after sunset |
-| Renaming a capability slug | Major | Requires migration; both old and new co-exist for 90 days |
-| Changing the JSON schema for capability metadata | Major | Adding a required field |
+#### Input Format
 
-The current taxonomy version is **v1.0**, introduced with the initial public release of ai-net.
+Tasks are delivered as plain `AgentTask` objects:
 
-### 5.2 Taxonomy Version History
-
-| Taxonomy Version | Date | Summary of Changes |
-| --- | --- | --- |
-| **v1.0** | 2026-01 | Initial set of 26 canonical capabilities published. Five legacy slugs (`risk`, `data-research`, `writer`, `nlp`, `analyst`) formally deprecated with sunset dates in 2027. |
-
-This table is append-only. Every PR that adds or removes a capability must add a row here.
-
-### 5.3 Per-Capability Version Suffix
-
-Individual capability implementations can carry a version suffix to signal breaking input/output schema changes, independent of taxonomy versioning. Append `@v<N>` to the base slug:
-
-```
-<capability-slug>@v<major-version>
-```
-
-| Tag | Meaning |
-| --- | --- |
-| `research` | Current stable (alias for `research@v1`) |
-| `research@v2` | Second major version with a breaking input/output schema change |
-| `risk-analysis@v2` | Updated risk-analysis I/O schema |
-
-**Rules:**
-
-- The un-versioned slug always resolves to the **latest stable** version.
-- Versions are monotonically increasing positive integers.
-- Patch-level or backwards-compatible changes do **not** require a version bump — only breaking input/output schema changes trigger a new version.
-- Both the old and new version must be listed as active in this taxonomy during the transition window (minimum 90 days).
-
-### 5.4 Agent Registration with a Capability Version
-
-```json
-{
-  "capability": "research@v2"
+```typescript
+interface AgentTask {
+  taskId: string;        // unique task identifier
+  nodeId: string;        // DAG node identifier
+  prompt: string;        // research question or topic (required)
+  context?: string;      // optional background context or constraints
+  upstreamResults?: unknown[]; // rarely populated for research (first-node)
 }
 ```
 
-Agents that can serve multiple versions should register separate agent records, one per version.
+The `prompt` should be a self-contained question or instruction. Callers may provide a `context` string to bound the scope (e.g., "Focus only on peer-reviewed papers published after 2020").
 
-### 5.5 Coordinator Resolution Order
+#### Expected Output Schema
 
-When a task requests `research`, the coordinator:
+```typescript
+interface Source {
+  url: string;    // valid URL
+  title: string;  // non-empty source title
+}
 
-1. Prefers agents advertising `research` (unversioned — latest stable).
-2. Falls back to agents advertising the highest available version (e.g., `research@v2`, then `research@v1`).
-3. Respects an explicit `capabilityVersion` field in the task payload if provided.
+interface ResearchOutput {
+  taskId: string;
+  nodeId: string;
+  summary: string;         // executive paragraph summarizing the topic
+  keyFindings: string[];   // at least one non-empty finding
+  sources: Source[];       // cited references; may be empty if none available
+  confidence: number;      // derived confidence score in [0, 1]
+                           // 0.3 = 0 sources, 0.6 = 1-3 sources, 0.9 = 4+
+}
+```
 
----
+The `confidence` value is computed deterministically by the reference implementation (`deriveConfidence(sourceCount)` in `backend/src/agents/research/research.ts`) rather than returned verbatim from the LLM — do not rely on the raw model value.
 
-## 6. Capability Version History
+#### Latency
 
-This table is the authoritative record of when each capability slug was introduced into the taxonomy and, where applicable, when it was deprecated or removed. All 26 current capabilities were introduced in taxonomy v1.0.
+| Percentile | Range        | Notes                                              |
+|------------|--------------|-----------------------------------------------------|
+| p50        | 3 – 6 s      | Single Venice AI round-trip, mid-length prompt      |
+| p95        | 12 – 20 s    | Retry path triggered; complex multi-topic prompts  |
 
-| Slug | Introduced (Taxonomy Version) | Introduced Date | Deprecated (Taxonomy Version) | Deprecated Date | Removed (Taxonomy Version) | Removed Date | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `research` | v1.0 | 2026-01 | — | — | — | — | Supersedes legacy `research` enum value |
-| `market-research` | v1.0 | 2026-01 | — | — | — | — | Supersedes `data-research` (see §7) |
-| `risk-analysis` | v1.0 | 2026-01 | — | — | — | — | Supersedes `risk` (see §7) |
-| `coding` | v1.0 | 2026-01 | — | — | — | — | Supersedes legacy `coding` enum value |
-| `code-review` | v1.0 | 2026-01 | — | — | — | — | |
-| `data-analysis` | v1.0 | 2026-01 | — | — | — | — | Supersedes `analyst` (see §7) |
-| `design` | v1.0 | 2026-01 | — | — | — | — | Supersedes legacy `design` enum value |
-| `report` | v1.0 | 2026-01 | — | — | — | — | Supersedes legacy `report` enum value |
-| `translation` | v1.0 | 2026-01 | — | — | — | — | |
-| `summarisation` | v1.0 | 2026-01 | — | — | — | — | |
-| `classification` | v1.0 | 2026-01 | — | — | — | — | Partial supersession of `nlp` (see §7) |
-| `extraction` | v1.0 | 2026-01 | — | — | — | — | Partial supersession of `nlp` (see §7) |
-| `reasoning` | v1.0 | 2026-01 | — | — | — | — | |
-| `planning` | v1.0 | 2026-01 | — | — | — | — | |
-| `validation` | v1.0 | 2026-01 | — | — | — | — | |
-| `monitoring` | v1.0 | 2026-01 | — | — | — | — | |
-| `orchestration` | v1.0 | 2026-01 | — | — | — | — | |
-| `image-analysis` | v1.0 | 2026-01 | — | — | — | — | |
-| `audio-transcription` | v1.0 | 2026-01 | — | — | — | — | |
-| `legal-review` | v1.0 | 2026-01 | — | — | — | — | |
-| `financial-modelling` | v1.0 | 2026-01 | — | — | — | — | |
-| `security-analysis` | v1.0 | 2026-01 | — | — | — | — | |
-| `content-generation` | v1.0 | 2026-01 | — | — | — | — | Supersedes `writer` (see §7) |
-| `embeddings` | v1.0 | 2026-01 | — | — | — | — | |
-| `workflow-automation` | v1.0 | 2026-01 | — | — | — | — | |
-| `testing` | v1.0 | 2026-01 | — | — | — | — | |
+Latency scales with prompt length and the number of sources the model attempts to cite. Requests that trigger the JSON-mode retry path (malformed first response) add one full round-trip.
 
----
+#### Suggested XLM Pricing
 
-## 7. Deprecated and Removed Capabilities
+| Tier    | Range (XLM) | Rationale                                                              |
+|---------|-------------|------------------------------------------------------------------------|
+| Minimum | 0.5         | Bare-bones Venice relay with no extra retrieval; default in BaseAgent  |
+| Typical | 1.0         | Reference implementation price; covers Venice cost + node overhead     |
+| Premium | 2.0 – 3.0   | Agents that augment with RAG, real-time web search, or academic APIs   |
 
-Slugs in this section are **no longer accepted** for new agent registrations. Existing agents using these names will continue to function until the sunset date but should migrate to the replacement capability before that date.
+The reference smart-contract agent registers at `priceXLM: 1` (`smart-contracts/src/agents/research/research.ts`).
 
-### 7.1 Active Deprecations (Sunset Pending)
+#### Example Prompts
 
-| Deprecated Slug | Human-Readable Name | Replacement Slug | Deprecated in Taxonomy | Sunset Date | Grace Period Ends | Migration Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| `risk` | Risk (legacy) | `risk-analysis` | v1.0 (2026-01) | 2027-01-01 | 2027-07-01 | Rename `capability` field in your registration payload. No other changes required. |
-| `data-research` | Data Research (legacy) | `market-research` | v1.0 (2026-01) | 2027-01-01 | 2027-07-01 | If your agent focuses on generic data work rather than market analysis, use `data-analysis` instead. |
-| `writer` | Writer (legacy) | `content-generation` | v1.0 (2026-01) | 2027-01-01 | 2027-07-01 | Update registration and any coordinator DAG configs that hard-code `writer`. |
-| `nlp` | NLP (legacy) | `classification` or `extraction` | v1.0 (2026-01) | 2027-03-01 | 2027-09-01 | Choose the most specific replacement. If your agent does both, register two separate agents. |
-| `analyst` | Analyst (legacy) | `data-analysis` | v1.0 (2026-01) | 2027-03-01 | 2027-09-01 | Too generic; `data-analysis` is the precise replacement. |
+1. `"Summarize the current state of decentralized AI marketplaces, focusing on token-incentive models and their adoption rates as of 2024."`
+2. `"Research the regulatory landscape for AI agents executing financial transactions in the EU, UK, and US. Identify the three most significant compliance risks."`
+3. `"What open-source large language models were released between January and June 2024? List each model, its parameter count, and its primary intended use case."`
 
-**Grace period policy:** A deprecated slug remains queryable in the registry for 6 months after its sunset date (the "Grace Period Ends" column), but no new registrations with a deprecated slug are accepted after the sunset date.
+#### When NOT to Use `research`
 
-### 7.2 Removed Capabilities
-
-No capabilities have been removed yet. When a capability is removed, its record moves here with all version history preserved.
-
-| Slug | Human-Readable Name | Replacement | Deprecated in Taxonomy | Sunset Date | Removed in Taxonomy | Removed Date | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| *(none yet)* | | | | | | | |
+- **Numerical computation or modeling.** If the task requires building a financial model, writing a formula, or computing a statistic from provided data, use `coding` or `data-analysis` instead. `research` agents are summarizers, not calculators.
+- **Code generation.** Do not route code-writing tasks to a `research` agent even if it can produce prose descriptions of algorithms.
+- **Synthesis of already-known upstream results.** If all required facts are already present as `upstreamResults`, route to `report` directly. Using `research` to re-derive facts that are already in context wastes a full LLM round-trip and adds noise.
+- **Highly time-sensitive real-time data.** `research` agents are not streaming data feeds. For live prices, sensor readings, or sub-second data, use a dedicated ingestion service and pass the result as `context`.
 
 ---
 
-## 8. Capability Metadata JSON Schema
+### 2.2 `risk`
 
-The following JSON Schema (Draft 2020-12) defines the structure for a single capability record as stored and exchanged by the backend, CLI tooling, and governance tooling. The `agent_registry` Soroban contract stores a subset of these fields on-chain (see §9); the full record lives in the backend PostgreSQL database.
+#### Description
 
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ai-net.epta-node.io/schemas/capability-metadata/v1.json",
-  "title": "CapabilityMetadata",
-  "description": "Full metadata record for a single ai-net capability slug.",
-  "type": "object",
-  "required": [
-    "slug",
-    "name",
-    "description",
-    "status",
-    "minBondXlm",
-    "introducedTaxonomyVersion",
-    "introducedDate"
-  ],
-  "additionalProperties": false,
-  "properties": {
-    "slug": {
-      "type": "string",
-      "description": "Canonical capability identifier. Lowercase kebab-case, 3–32 characters.",
-      "pattern": "^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$",
-      "examples": ["research", "risk-analysis", "audio-transcription"]
-    },
-    "name": {
-      "type": "string",
-      "description": "Human-readable display name for the capability.",
-      "minLength": 3,
-      "maxLength": 64,
-      "examples": ["General Research", "Risk Analysis", "Audio Transcription"]
-    },
-    "description": {
-      "type": "string",
-      "description": "One to three sentences describing what the capability does.",
-      "minLength": 10,
-      "maxLength": 512
-    },
-    "status": {
-      "type": "string",
-      "description": "Lifecycle state of this capability in the taxonomy.",
-      "enum": ["active", "deprecated", "removed"]
-    },
-    "minBondXlm": {
-      "type": "integer",
-      "description": "Minimum XLM bond required to register an agent with this capability.",
-      "minimum": 10
-    },
-    "introducedTaxonomyVersion": {
-      "type": "string",
-      "description": "Taxonomy version string in which this capability was first published.",
-      "pattern": "^v[0-9]+\\.[0-9]+$",
-      "examples": ["v1.0", "v1.1"]
-    },
-    "introducedDate": {
-      "type": "string",
-      "description": "ISO 8601 year-month when the capability was added.",
-      "pattern": "^[0-9]{4}-[0-9]{2}$",
-      "examples": ["2026-01"]
-    },
-    "deprecatedTaxonomyVersion": {
-      "type": ["string", "null"],
-      "description": "Taxonomy version in which this capability was deprecated. Null if not deprecated.",
-      "pattern": "^v[0-9]+\\.[0-9]+$",
-      "examples": ["v1.0"]
-    },
-    "deprecatedDate": {
-      "type": ["string", "null"],
-      "description": "ISO 8601 year-month when the deprecation took effect. Null if not deprecated.",
-      "pattern": "^[0-9]{4}-[0-9]{2}$"
-    },
-    "sunsetDate": {
-      "type": ["string", "null"],
-      "description": "ISO 8601 date after which no new registrations are accepted with this slug. Null if not deprecated.",
-      "format": "date"
-    },
-    "gracePeriodEnds": {
-      "type": ["string", "null"],
-      "description": "ISO 8601 date after which the slug is completely removed from the registry (6 months post-sunset). Null if not deprecated.",
-      "format": "date"
-    },
-    "removedTaxonomyVersion": {
-      "type": ["string", "null"],
-      "description": "Taxonomy version in which this capability was removed from the registry. Null if not removed.",
-      "pattern": "^v[0-9]+\\.[0-9]+$"
-    },
-    "removedDate": {
-      "type": ["string", "null"],
-      "description": "ISO 8601 year-month when the removal occurred. Null if not removed.",
-      "pattern": "^[0-9]{4}-[0-9]{2}$"
-    },
-    "replacedBy": {
-      "type": ["string", "null"],
-      "description": "Canonical slug of the replacement capability. Null if not deprecated or if the use case is obsolete.",
-      "pattern": "^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$"
-    },
-    "migrationNotes": {
-      "type": ["string", "null"],
-      "description": "Free-text migration guidance for agents moving away from a deprecated slug.",
-      "maxLength": 512
-    },
-    "useCases": {
-      "type": "array",
-      "description": "Representative use cases for this capability (minimum 2 for new proposals).",
-      "items": {
-        "type": "string",
-        "minLength": 5,
-        "maxLength": 128
-      },
-      "minItems": 1
-    },
-    "dependencies": {
-      "type": "array",
-      "description": "Capability slugs that this capability commonly consumes output from.",
-      "items": {
-        "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$"
-      }
-    },
-    "produces": {
-      "type": "array",
-      "description": "Capability slugs that commonly consume this capability's output.",
-      "items": {
-        "type": "string",
-        "pattern": "^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$"
-      }
-    }
-  },
-  "if": {
-    "properties": { "status": { "const": "deprecated" } },
-    "required": ["status"]
-  },
-  "then": {
-    "required": ["deprecatedTaxonomyVersion", "deprecatedDate", "sunsetDate", "gracePeriodEnds"]
+The `risk` capability covers identification, scoring, and mitigation planning for threats in a given scenario. The agent categorizes risks (market, technical, regulatory, operational, reputational, etc.), assigns a 1–5 likelihood and impact score to each, derives mitigations, and flags items whose combination of likelihood and impact exceeds a critical threshold.
+
+**Suitable agent types:** risk-analysis agents, compliance checkers, security reviewers, insurance underwriting bots.
+
+#### Input Format
+
+```typescript
+interface AgentTask {
+  taskId: string;
+  nodeId: string;
+  prompt: string;        // scenario or domain to analyze (required)
+  context?: string;      // optional — often the JSON output of a research node
+  upstreamResults?: unknown[];
+}
+```
+
+Passing the output of a prior `research` node in `context` significantly improves output quality because the LLM can ground its risk items in cited evidence rather than general priors.
+
+#### Expected Output Schema
+
+```typescript
+interface RiskItem {
+  category: string;         // e.g. 'Market', 'Technical', 'Regulatory'
+  description: string;
+  likelihood: number;       // integer 1–5 (1 = very unlikely, 5 = near-certain)
+  impact: number;           // integer 1–5 (1 = negligible, 5 = severe)
+  mitigations: string[];    // actionable mitigation steps
+  critical: boolean;        // true when likelihood >= 4 AND impact >= 4
+}
+
+interface RiskOutput {
+  risks: RiskItem[];
+  overallRiskScore: number; // weighted average across all items, scale 0–5
+}
+```
+
+The `critical` flag is applied by the reference implementation after the LLM response is parsed — it is **not** expected from the LLM directly. Any agent implementing this capability must apply the same rule: `critical = (likelihood >= 4) && (impact >= 4)`.
+
+#### Latency
+
+| Percentile | Range       | Notes                                                   |
+|------------|-------------|----------------------------------------------------------|
+| p50        | 4 – 8 s     | Moderate-complexity scenario, single Venice round-trip  |
+| p95        | 15 – 25 s   | Broad scenario with many risk categories; retry path    |
+
+Prompts that describe complex, multi-domain scenarios (e.g., a combined regulatory + technical + market analysis) produce longer responses and higher latency.
+
+#### Suggested XLM Pricing
+
+| Tier    | Range (XLM) | Rationale                                                              |
+|---------|-------------|------------------------------------------------------------------------|
+| Minimum | 1.0         | Light single-domain risk scan                                          |
+| Typical | 2.0         | Reference implementation price; multi-category output expected         |
+| Premium | 3.0 – 5.0   | Agents that cross-reference regulatory databases or quantify VaR       |
+
+The reference smart-contract agent registers at `priceXLM: 2` (`smart-contracts/src/agents/risk/risk.ts`).
+
+#### Example Prompts
+
+1. `"Analyze the risks of launching a permissionless token-staking protocol on Stellar Testnet within the next 90 days, covering regulatory, technical, and market dimensions."`
+2. `"What are the operational and reputational risks of using a third-party LLM API (Venice AI) as the sole inference backend for a production financial product?"`
+3. `"Identify and score the top five smart-contract security risks in a Soroban contract that holds user escrow funds, and suggest mitigations for each."`
+
+#### When NOT to Use `risk`
+
+- **Speculative financial forecasting.** `risk` agents assess qualitative and semi-quantitative risk, not price prediction. Generating alpha signals or price targets belongs to a `financial-modelling` capability.
+- **Code security auditing.** Static analysis of a code diff for vulnerabilities is a `security-analysis` or `code-review` concern, not a general `risk` task. The `risk` agent operates on scenario descriptions, not source code.
+- **Routine compliance checklists.** If the output needed is a yes/no checklist against a known regulatory standard (e.g., GDPR Article 30 record-keeping), a purpose-built `compliance` agent will be more accurate than a general `risk` agent.
+- **Tasks with no meaningful uncertainty.** Routing deterministic or already-decided processes to a `risk` agent produces noise with low signal value.
+
+---
+
+### 2.3 `coding`
+
+#### Description
+
+The `coding` capability covers generating, explaining, debugging, and scaffolding code across programming languages. The reference implementation routes to the `venice-code` model (a specialized code-focused Venice AI endpoint). Every request is pre-screened against a safety blocklist before the LLM is called; prompts matching blocked terms (`malware`, `exploit`, `backdoor`, `keylogger`, `rootkit`, `trojan`, `ransomware`, `shellcode`, `buffer overflow`, `sql injection`, `xss`, `csrf`) throw `UnsafeCodeRequestError` and are rejected without an LLM call.
+
+**Suitable agent types:** code-generation bots, debugging assistants, refactoring tools, test-scaffold generators, documentation generators.
+
+#### Input Format
+
+```typescript
+interface AgentTask {
+  taskId: string;
+  nodeId: string;
+  prompt: string;    // what code to write or the problem to solve (required)
+  context?: string;  // optional — existing code, language constraints, test cases
+  upstreamResults?: unknown[];
+}
+```
+
+Include the target language, framework, and any style constraints in `prompt` or `context`. Without a language hint the model will infer one from context and may choose unexpectedly.
+
+#### Expected Output Schema
+
+```typescript
+interface CodingOutput {
+  language: string;        // e.g. 'python', 'typescript', 'rust'
+  code: string;            // complete, executable code (not a fragment)
+  explanation: string;     // walkthrough of the implementation
+  testScaffold?: string;   // optional test harness or example usage
+}
+```
+
+The `testScaffold` field is optional and absent when the LLM does not generate tests. Callers that require tests should state this explicitly in the prompt.
+
+#### Latency
+
+| Percentile | Range       | Notes                                                       |
+|------------|-------------|--------------------------------------------------------------|
+| p50        | 5 – 10 s    | Short function or utility; `venice-code` model routing      |
+| p95        | 20 – 35 s   | Complex module with explanation and test scaffold           |
+
+Code generation with explanation and tests is among the highest-latency tasks in the system. Callers should set aggressive timeouts (≥ 45 s) to avoid false failures on p95 paths.
+
+#### Suggested XLM Pricing
+
+| Tier    | Range (XLM) | Rationale                                                              |
+|---------|-------------|------------------------------------------------------------------------|
+| Minimum | 0.5         | Trivial snippets routed through the base Venice endpoint               |
+| Typical | 1.0         | Reference price; `venice-code` model, full explanation included        |
+| Premium | 2.0 – 4.0   | Agents offering iterative refinement, multi-file output, or CI hooks   |
+
+The reference smart-contract agent registers at `priceXLM: 1`.
+
+#### Example Prompts
+
+1. `"Write a TypeScript function that validates a Stellar public key (G...) using the stellar-sdk library. Include JSDoc and a Jest test for valid and invalid inputs."`
+2. `"Implement a Python exponential-backoff retry decorator that accepts a max_retries parameter and a base_delay in seconds. Add type hints and docstring."`
+3. `"Refactor this Rust function to use idiomatic error handling with thiserror instead of unwrap() calls. Return the updated function with an explanation of each change." [attach existing code in context]`
+
+#### When NOT to Use `coding`
+
+- **Data analysis on existing datasets.** If the task is to analyze a CSV or run statistics, use a `data-analysis` capability. The `coding` agent produces *source code*, not query results.
+- **Any prompt containing blocklisted terms in legitimate security-research framing.** The safety blocklist is applied textually before the LLM call. Prompts discussing SQL injection as a defensive topic will still be rejected. Route such tasks to a dedicated `security-analysis` agent whose operator has agreed to an explicit scope.
+- **Generating documentation without code.** A `content-generation` or `report` agent is more appropriate if only prose documentation is needed.
+- **UI/UX design specifications.** Component trees, color tokens, and wireframes belong to `design`. The `coding` agent produces executable code, not design specs.
+
+---
+
+### 2.4 `design`
+
+#### Description
+
+The `design` capability generates structured UI/UX design specifications: wireframe section descriptions, color palettes with HEX-validated tokens, component hierarchy trees, and an asset manifest. It does not produce images or rendered output — it produces machine-readable JSON that front-end engineers or downstream `coding` agents can consume to scaffold a component library or design system.
+
+**Suitable agent types:** UI/UX spec generators, design-token producers, Figma-to-JSON converters, accessibility auditors.
+
+#### Input Format
+
+```typescript
+interface AgentTask {
+  taskId: string;
+  nodeId: string;
+  prompt: string;    // product or screen description (required)
+  context?: string;  // optional — brand guidelines, existing palette, target platform
+  upstreamResults?: unknown[];
+}
+```
+
+Provide brand identity details (primary brand color, font preferences, accessibility tier) in `context` to constrain the generated color palette and component style.
+
+#### Expected Output Schema
+
+```typescript
+// Layout options validated against an enum in the smart-contracts types layer
+type Layout = 'grid' | 'flex' | 'absolute';
+
+interface WireframeSection {
+  name: string;
+  description: string;
+  components: string[];  // list of component names present in this section
+}
+
+interface ColorToken {
+  name: string;   // e.g. 'primary-500', 'surface-dark'
+  hex: string;    // validated against /^#[0-9A-Fa-f]{6}$/
+  usage: string;  // e.g. 'CTA button background'
+}
+
+interface ComponentNode {
+  component: string;
+  children: string[];   // child component names
+  props?: string[];     // optional prop names
+}
+
+interface AssetEntry {
+  type: string;         // e.g. 'icon', 'image', 'font'
+  name: string;
+  description: string;
+  dimensions?: string;  // e.g. '24×24px', '1920×1080px'
+}
+
+interface DesignOutput {
+  wireframes: WireframeSection[];
+  colorPalette: ColorToken[];
+  componentHierarchy: ComponentNode[];
+  assetManifest: AssetEntry[];
+}
+```
+
+All `hex` values are validated by Zod against `/^#[0-9A-Fa-f]{6}$/`. An agent whose LLM returns shorthand values like `#FFF` will fail schema validation; the agent implementation must normalize values before returning them.
+
+#### Latency
+
+| Percentile | Range       | Notes                                                     |
+|------------|-------------|-----------------------------------------------------------|
+| p50        | 4 – 9 s     | Single-screen spec with moderate component count         |
+| p95        | 15 – 28 s   | Multi-screen product with large component hierarchy      |
+
+#### Suggested XLM Pricing
+
+| Tier    | Range (XLM) | Rationale                                                               |
+|---------|-------------|--------------------------------------------------------------------------|
+| Minimum | 0.5         | Single screen, simple palette, no asset manifest                        |
+| Typical | 1.0         | Reference price; full four-field output expected                        |
+| Premium | 2.0 – 3.0   | Agents that cross-reference an existing design system or validate WCAG  |
+
+The reference smart-contract agent registers at `priceXLM: 1`.
+
+#### Example Prompts
+
+1. `"Generate a design specification for a dashboard screen in a Stellar wallet application. The UI should use a dark theme, display token balances, and include a quick-send modal."`
+2. `"Create a color system and component hierarchy for a B2B SaaS onboarding flow with three steps: account creation, team invite, and integration setup. Use WCAG AA contrast ratios."`
+3. `"Produce wireframe sections and an asset manifest for a mobile-first NFT marketplace homepage. Include navigation, featured collection hero, and a grid of listing cards."`
+
+#### When NOT to Use `design`
+
+- **Generating actual image files or rendered graphics.** The `design` capability produces JSON specifications, not raster or vector graphics. Route image-generation tasks to a dedicated `image-generation` capability.
+- **Writing React or CSS code.** The spec output from `design` is intended to inform code — not to be code itself. If you need executable component code, chain `design → coding` and pass the `DesignOutput` as context to the `coding` node.
+- **Copy and content.** Button labels, marketing headlines, and body copy are `content-generation` work. The `design` agent will produce component names and descriptions, but should not be treated as a copywriting tool.
+- **Tasks that require a live human designer review.** The `design` agent produces a machine-generated first draft. For brand-critical or accessibility-audited work, treat its output as a starting point and route through a human review gate.
+
+---
+
+### 2.5 `report`
+
+#### Description
+
+The `report` capability aggregates the structured outputs of upstream agents into a coherent, well-sectioned written document. It is always a **terminal node** in a DAG — it consumes results, never produces them for another agent. The reference implementation requires at least one `upstreamResults` entry and throws `InsufficientContextError` if none are provided.
+
+Every report must contain exactly five sections with these headings (order enforced):
+
+1. Executive Summary
+2. Findings
+3. Risk Analysis
+4. Recommendations
+5. Conclusion
+
+A response from the LLM that omits any of these headings is treated as `VENICE_MALFORMED_RESPONSE` and rejected.
+
+**Suitable agent types:** report-writing agents, executive-summary generators, PDF-export agents, presentation-slide builders.
+
+#### Input Format
+
+```typescript
+interface AgentTask {
+  taskId: string;
+  nodeId: string;
+  prompt: string;           // report title or framing instruction (required)
+  context?: string;         // optional extra instructions (tone, audience, length)
+  upstreamResults: unknown[]; // REQUIRED — at least one upstream agent result
+}
+```
+
+The `upstreamResults` array is serialized to JSON and injected into the system prompt as structured context. The more structured and machine-readable the upstream outputs are (i.e., properly typed `ResearchOutput` and `RiskOutput` objects), the higher the quality of the generated sections.
+
+#### Expected Output Schema
+
+```typescript
+interface Section {
+  heading: string;        // one of the five mandatory headings (see above)
+  content: string;        // markdown-formatted section body
+  sourceAgents: string[]; // names of agents whose data informed this section
+}
+
+interface ReportOutput {
+  title: string;
+  sections: Section[];    // exactly 5, in mandatory order
+  wordCount: number;      // computed post-generation by stripping punctuation
+  generatedAt: string;    // ISO-8601 timestamp applied server-side, not by LLM
+}
+```
+
+The `generatedAt` timestamp and `wordCount` are set by the reference implementation after the LLM responds — they are not trusted from the raw model output.
+
+#### Latency
+
+| Percentile | Range        | Notes                                                              |
+|------------|--------------|--------------------------------------------------------------------|
+| p50        | 6 – 12 s     | Two upstream results, moderate upstream data volume               |
+| p95        | 20 – 40 s    | Large upstream JSON (e.g., 10+ risk items + dense research output) |
+
+Report generation is typically the highest-latency step because the full serialized upstream context is included in every request. Callers should allow at least 60 s timeout.
+
+#### Suggested XLM Pricing
+
+| Tier    | Range (XLM) | Rationale                                                               |
+|---------|-------------|--------------------------------------------------------------------------|
+| Minimum | 0.5         | Minimal upstream context (single research result), short output         |
+| Typical | 1.0         | Reference price; two upstream agents, full five-section report          |
+| Premium | 2.0 – 3.0   | Agents offering PDF export, citation hyperlinking, or multi-language output |
+
+The reference smart-contract agent registers at `priceXLM: 1`.
+
+#### Example Prompts
+
+1. `"Write an executive report on the feasibility of launching an AI agent marketplace on Stellar. Use the upstream research and risk assessments as the primary sources."`
+2. `"Produce a due diligence summary for a Series A investor. Synthesize all upstream agent findings into a professional investment memo."`
+3. `"Generate a technical post-mortem report covering the incident described in the upstream findings. Keep the tone neutral and actionable."`
+
+#### When NOT to Use `report`
+
+- **As the first or middle node in a DAG.** The `report` agent requires upstream input. Invoking it without `upstreamResults` throws `InsufficientContextError`. It is not a general-purpose summarizer — it is a synthesis terminal.
+- **When a single-agent summary is sufficient.** If only one upstream agent ran and its output is already well-structured, returning that output directly is cheaper than routing through `report`. Use `report` when aggregation across multiple agent outputs is the value-add.
+- **For structured data export.** If the consumer needs JSON, CSV, or a typed object (not a human-readable document), use the upstream agent's output directly rather than wrapping it in a report section.
+- **Real-time or streaming output.** The `report` capability generates a complete document in a single request. It is not suitable for streaming partial results to a UI.
+
+---
+
+## 3. Custom Capability Registration
+
+### 3.1 Naming Conventions
+
+Custom capability names follow these rules (enforced at registration time):
+
+| Rule              | Requirement                                                       |
+|-------------------|-------------------------------------------------------------------|
+| **Character set** | Lowercase ASCII (`a–z`), digits (`0–9`), underscores (`_`) only  |
+| **Length**        | 3–32 characters inclusive                                         |
+| **Case**          | All lowercase — no camelCase or PascalCase                        |
+| **Separator**     | Underscore (`_`) between words (e.g., `market_research`)         |
+| **No version suffix** | Encode version via the versioning mechanism in §4            |
+| **Reserved names** | `research`, `risk`, `coding`, `design`, `report` are reserved for the built-in agents |
+
+Valid examples: `market_research`, `legal_review`, `audio_transcription`  
+Invalid examples: `MarketResearch` (uppercase), `market-research` (hyphen), `r` (too short), `my_company_super_specialized_nlp_model` (over 32 chars)
+
+### 3.2 Step-by-Step Registration
+
+**Step 1 — Define your output schema**
+
+Write a TypeScript interface and a Zod schema for your agent's output. The schema must be fully self-contained: no circular references, no `any` types, no optional-only fields (at least one required field). Export the Zod schema so the coordinator's quality scorer can validate live output against it.
+
+**Step 2 — Implement `getCapability()` and `getOutputSchema()`**
+
+Extend `BaseAgent` (or implement the `Agent` interface directly):
+
+```typescript
+export class MarketResearchAgent extends BaseAgent {
+  getCapability(): string {
+    return 'market_research';
+  }
+
+  getOutputSchema(): z.ZodSchema {
+    return MarketResearchOutputSchema;
+  }
+
+  async execute(task: AgentTask): Promise<MarketResearchOutput | AgentError> {
+    // ...
   }
 }
 ```
 
-### 8.1 Example: Active Capability
+**Step 3 — Register the agent on-chain**
+
+Call `POST /api/agents/register` with your agent record:
 
 ```json
 {
-  "slug": "risk-analysis",
-  "name": "Risk Analysis",
-  "description": "Identification and assessment of financial, regulatory, operational, and reputational risks.",
-  "status": "active",
-  "minBondXlm": 15,
-  "introducedTaxonomyVersion": "v1.0",
-  "introducedDate": "2026-01",
-  "deprecatedTaxonomyVersion": null,
-  "deprecatedDate": null,
-  "sunsetDate": null,
-  "gracePeriodEnds": null,
-  "removedTaxonomyVersion": null,
-  "removedDate": null,
-  "replacedBy": null,
-  "migrationNotes": null,
-  "useCases": [
-    "Investment risk scoring",
-    "Regulatory compliance checks"
-  ],
-  "dependencies": ["research", "data-analysis", "legal-review"],
-  "produces": ["report"]
+  "agentId": "my-market-research-agent-1",
+  "capabilities": ["market_research"],
+  "pricingXLM": 1.5,
+  "endpoint": "https://my-node.example.com/agents/market_research",
+  "stellarPublicKey": "G..."
 }
 ```
 
-### 8.2 Example: Deprecated Capability
+The registry contract persists the record in `Instance` storage and emits a `registered` event. The coordinator will start routing `market_research` tasks to your agent within one heartbeat interval (default: 30 s).
+
+**Step 4 — Submit a schema PR (if sharing publicly)**
+
+If you intend for your capability to be discoverable by third-party coordinators, open a PR against `smart-contracts/src/types/types.ts` adding your name to the `Capability` union and documenting the output interface. Follow the naming conventions above. The PR requires approval from two core maintainers.
+
+**Step 5 — Verify**
+
+```bash
+# Check your agent appears in the registry
+curl http://localhost:3001/api/agents?capability=market_research
+
+# Confirm the coordinator can dispatch to it
+curl -X POST http://localhost:3001/api/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "test prompt", "capability": "market_research"}'
+```
+
+### 3.3 Schema Requirements
+
+A valid capability schema must satisfy:
+
+- At least one **required** top-level string or object field (not purely optional).
+- All string fields that carry user-visible content must have `z.string().min(1)` (no empty strings).
+- Arrays that are semantically required (e.g., risk items, findings) must carry `.min(1)`.
+- No `z.any()` or `z.unknown()` at the top level — these defeat the quality scorer.
+- If the output includes an enumerated `type` field, use `z.enum([...])` rather than `z.string()` to enable static analysis.
+
+### 3.4 Review Process
+
+Custom capabilities are accepted immediately at the registry level (no governance gate for private or single-operator use). To be listed in this taxonomy as a community capability:
+
+1. Open a GitHub issue with label `capability-proposal` and fill in the description, use cases, output schema, and minimum bond.
+2. A 7-day comment period follows.
+3. Core team reviews for naming, schema quality, and overlap with existing capabilities.
+4. If approved, a maintainer merges a PR adding it to this document and to `smart-contracts/src/types/types.ts`.
+
+---
+
+## 4. Versioning Policy
+
+### 4.1 Versioning Scheme
+
+Capability versions follow [Semantic Versioning](https://semver.org/) in the form `MAJOR.MINOR.PATCH`, but only the **MAJOR** component is part of the on-chain capability tag:
+
+```
+<capability_name>@v<MAJOR>
+```
+
+Examples: `research@v2`, `risk@v3`.
+
+The unversioned tag (e.g., `research`) always resolves to the latest stable major version. Agents advertising the unversioned tag are assumed to implement the current stable schema.
+
+### 4.2 When a Version Bump Is Required
+
+| Change type                                               | Version bump required |
+|-----------------------------------------------------------|-----------------------|
+| Adding a **new required field** to the output schema      | Yes — MAJOR bump      |
+| Removing any output field                                 | Yes — MAJOR bump      |
+| Renaming a field                                          | Yes — MAJOR bump      |
+| Changing a field's type (e.g., `string` → `number`)       | Yes — MAJOR bump      |
+| Adding a new **optional** field to the output schema      | No                    |
+| Widening an enum (new allowed value, old values unchanged)| No                    |
+| Changing LLM routing or internal implementation detail    | No                    |
+| Updating latency characteristics or pricing guidance      | No                    |
+
+**Rule of thumb:** if a coordinator or downstream agent that was written against the previous schema would break when receiving the new output, it is a breaking change and requires a MAJOR bump.
+
+### 4.3 Backward Compatibility Expectations
+
+- Both the old and new major version must be listed as active in this document and in the registry for a minimum **90-day transition window** after the new version is released.
+- During the transition window the coordinator prefers the new version but falls back to the old version if no upgraded agent is available.
+- After the transition window the old version may be retired; retiring it removes it from the registry and coordinators will reject tasks that explicitly request the old version.
+- Agents serving multiple major versions must register one record per version:
 
 ```json
-{
-  "slug": "risk",
-  "name": "Risk (legacy)",
-  "description": "Legacy single-word alias for risk-analysis. Superseded in taxonomy v1.0.",
-  "status": "deprecated",
-  "minBondXlm": 15,
-  "introducedTaxonomyVersion": "v1.0",
-  "introducedDate": "2026-01",
-  "deprecatedTaxonomyVersion": "v1.0",
-  "deprecatedDate": "2026-01",
-  "sunsetDate": "2027-01-01",
-  "gracePeriodEnds": "2027-07-01",
-  "removedTaxonomyVersion": null,
-  "removedDate": null,
-  "replacedBy": "risk-analysis",
-  "migrationNotes": "Rename the capability field in your registration payload to risk-analysis. No other changes required.",
-  "useCases": [
-    "Investment risk scoring",
-    "Regulatory compliance checks"
-  ],
-  "dependencies": [],
-  "produces": []
+[
+  { "agentId": "risk-agent-1",    "capabilities": ["risk"],    "pricingXLM": 2 },
+  { "agentId": "risk-agent-1-v2", "capabilities": ["risk@v2"], "pricingXLM": 2 }
+]
+```
+
+### 4.4 Coordinator Version Resolution
+
+When a task requests capability `research` (unversioned):
+
+1. Prefer agents advertising `research` (current stable).
+2. Fall back to agents advertising the highest available major version (`research@v2`, then `research@v1`).
+3. Honor an explicit `capabilityVersion` field in the task payload when provided.
+
+---
+
+## 5. Capability Compatibility Matrix
+
+This matrix shows which capabilities can be directly chained (the upstream capability's output is passed as `upstreamResults` or `context` to the downstream capability). "✅ Valid" means the data contract is well-defined; "⚠️ Caveat" means chaining is possible but requires care; "❌ Not recommended" means the data contracts are incompatible or the combination rarely produces useful output.
+
+| Upstream →       | `research` | `risk` | `coding` | `design` | `report` |
+|------------------|:----------:|:------:|:--------:|:--------:|:--------:|
+| **`research`**   | —          | ✅     | ⚠️        | —        | ✅       |
+| **`risk`**       | —          | —      | —        | —        | ✅       |
+| **`coding`**     | —          | —      | —        | ⚠️        | ❌       |
+| **`design`**     | —          | —      | ⚠️        | —        | ⚠️        |
+| **`report`**     | ❌         | ❌     | ❌        | ❌       | —        |
+
+### Compatibility Notes
+
+**`research → risk` (✅ Valid)**  
+The canonical two-node upstream chain. The `ResearchOutput` (summary, keyFindings, sources) provides grounded factual context that the risk agent uses to produce evidence-backed `RiskItem` entries rather than relying purely on LLM priors. Pass the research result in `context` or `upstreamResults`.
+
+**`research → report` (✅ Valid)**  
+Research output alone is sufficient for a `report` node. The report agent will populate the Findings and Executive Summary sections from the research output, though the Risk Analysis section will be thin without a prior `risk` node.
+
+**`risk → report` (✅ Valid)**  
+Risk output alone can feed a report, but the report will lack factual citations unless a `research` node also ran upstream. Best used as part of the full `research → risk → report` chain.
+
+**`research → risk → report` (✅ Valid — canonical full chain)**  
+The reference three-node pipeline. The coordinator should pass both `research` and `risk` outputs in `upstreamResults` to the `report` node so all five mandatory sections are well-populated.
+
+**`design → coding` (⚠️ Caveat)**  
+The `DesignOutput` schema (wireframes, colorPalette, componentHierarchy, assetManifest) provides a useful scaffold for a `coding` agent to generate React components or CSS tokens. However, the data contract between the two schemas is informal — there is no shared type that the `coding` agent's prompt parser is guaranteed to understand. Callers must translate the `DesignOutput` JSON into a natural-language coding prompt or structured `context` block before dispatching the `coding` task. Direct JSON pass-through without prompt translation produces lower-quality code output.
+
+**`design → report` (⚠️ Caveat)**  
+A `report` agent can describe a design specification in prose (useful for design-review documents or accessibility reports), but the mandatory Risk Analysis and Findings sections will be awkward without prior research or risk inputs. This chain is appropriate only for narrowly scoped design-review reports where the report agent's prompt explicitly frames the sections around the design spec.
+
+**`coding → design` (⚠️ Caveat)**  
+Passing existing code as context to a `design` agent (to reverse-engineer a design spec from an implementation) is technically supported but produces variable quality. This is an unconventional direction of dependency.
+
+**`report → *` (❌ Not recommended)**  
+The `report` capability is a terminal node. Its output is a human-readable document, not a structured data type designed for machine consumption by other agents. Routing a `ReportOutput` as `upstreamResults` to another agent (including another `report` agent) will produce degraded results and wastes XLM.
+
+### Common Pipeline Patterns
+
+| Pipeline                    | DAG Chain                                   | Typical Use Case                                |
+|-----------------------------|---------------------------------------------|-------------------------------------------------|
+| Quick Research Summary      | `research → report`                         | Single-topic briefing with no risk component    |
+| Risk Snapshot               | `risk → report`                             | Fast risk scorecard when facts are already known|
+| Full Due Diligence          | `research → risk → report`                  | Investment or launch readiness assessment       |
+| Design-to-Code Handoff      | `design → coding`                           | UI spec → component scaffold (requires prompt translation) |
+| Product Launch Assessment   | `research → risk → report` (parallel design)| Research and design run in parallel, risk runs after research |
+
+---
+
+## 6. Glossary
+
+### `assetManifest`
+An array of `AssetEntry` objects in the `DesignOutput` schema. Each entry describes a visual asset (icon, image, font) needed by the design — its type, name, description, and suggested dimensions — without encoding the asset binary itself. Consumers use the manifest to source or commission the actual files.
+
+### `capability`
+The string tag an agent advertises at registration time, used by the Coordinator as the primary dispatch key when matching tasks to agents. Defined in `smart-contracts/src/types/types.ts` as a union of the five reserved names plus `string` for extensions. See §1.
+
+### `colorToken`
+A single entry in the `colorPalette` array of `DesignOutput`. Each token has a semantic `name` (e.g., `primary-500`), a `hex` value validated against `/^#[0-9A-Fa-f]{6}$/`, and a `usage` description. Tokens form the design system's color contract between the design spec and the implementation.
+
+### `componentHierarchy`
+The `componentHierarchy` array in `DesignOutput` describes the tree structure of UI components: each `ComponentNode` names a component, lists its children by name, and optionally lists its prop names. It is a flat adjacency representation of a component tree rather than a nested object — consumers must reconstruct the tree if needed.
+
+### `compositeScore`
+A numeric ranking metric maintained by the registry for each agent-capability pair, computed as:
+
+```
+compositeScore = reputationScore / (priceXLM + ε)
+```
+
+where `ε = 0.0001` prevents division by zero for free agents. A higher score means the agent is simultaneously cheaper and more reputable. The registry keeps each capability's bucket sorted descending by `compositeScore` so the best candidate is always at index 0 of `lookupAgentsComposite()`.
+
+### `confidence_score`
+The `confidence` field on `ResearchOutput`, a float in `[0, 1]` derived deterministically from the number of cited sources (`deriveConfidence(sourceCount)`): 0.3 for zero sources, 0.6 for 1–3 sources, 0.9 for four or more. It is not a self-reported LLM confidence value.
+
+### `critical` (flag)
+A boolean field on `RiskItem`. Set to `true` by the reference `RiskAgent` implementation (not by the LLM) when `likelihood >= 4` AND `impact >= 4` on the 1–5 scales. Critical items should be surfaced prominently in any downstream report or dashboard.
+
+### `DAGNode`
+A single unit of work in a Directed Acyclic Graph of agent tasks. Defined in `smart-contracts/src/types/types.ts`:
+
+```typescript
+interface DAGNode {
+  id: string;
+  taskType: Capability;      // which capability to dispatch
+  dependsOn: string[];       // ids of upstream DAGNodes whose output is needed
+  assignedAgent?: AgentRecord;
+  status: DAGNodeStatus;     // 'pending' | 'running' | 'completed' | 'failed'
+  result?: AgentResult;
 }
 ```
 
----
+The Coordinator builds a DAG of `DAGNode` objects, resolves execution order via topological sort, and dispatches each node when its `dependsOn` nodes have all reached `completed` status.
 
-## 9. On-Chain Storage Layout for Capabilities
+### `dataSources`
+In the smart-contracts layer's `ResearchOutput` interface (`smart-contracts/src/agents/research/research.ts`), `dataSources` is an array of strings representing source identifiers or URLs. In the backend layer, the equivalent field is `sources`, an array of `{ url, title }` objects. Downstream consumers should normalize to whichever representation the upstream agent produces.
 
-Capability data is stored and enforced by the `agent_registry` Soroban contract. This section documents exactly which fields are persisted on-chain, their storage tier, and how they map to the JSON schema above.
+### `escrow`
+A Stellar Claimable Balance created by the payment module to hold XLM on behalf of a task until the work is verified complete. The coordinator creates the escrow at task dispatch and the payment module releases it to the agent's `stellarAddress` after successful task settlement. Implemented in `smart-contracts/src/payment/payment.ts`.
 
-For the full contract authorization model, event schema, and security guarantees, see the [Smart Contract Reference](architecture/smart-contracts.md).
+### `impact`
+The second dimension of a `RiskItem`'s severity rating. An integer from 1 (negligible consequence) to 5 (severe or catastrophic consequence) if the risk materializes. Combined with `likelihood` to determine the `critical` flag.
 
-### 9.1 Where Capability Data Lives
+### `keyFindings`
+An array of concise, non-empty strings on `ResearchOutput`, each representing a discrete, verifiable finding from the research. At least one entry is required. These are the primary input to downstream `risk` and `report` nodes — the `risk` agent uses them to ground risk descriptions in evidence, and the `report` agent surfaces them in the Findings section.
 
-Capability slugs are **not stored as independent on-chain records**. Instead, each agent's registered capability slug is embedded in their `AgentRecord` within the `Agent(symbol)` Persistent storage key. The taxonomy itself — the approved set of slugs, their metadata, and deprecation records — is maintained off-chain in this document and in the backend PostgreSQL database. The on-chain contract enforces the allowlist at registration time by calling the backend validation layer.
+### `likelihood`
+The first dimension of a `RiskItem`'s severity rating. An integer from 1 (very unlikely) to 5 (near-certain) representing the probability that the risk materializes within the analysis horizon. The reference `RiskAgent` expects the LLM to self-report this value; it is not independently computed.
 
-### 9.2 Relevant `agent_registry` Storage Keys
+### `overallRiskScore`
+A float on `RiskOutput` in the range `[0, 5]`, representing a weighted average risk level across all `RiskItem` entries. The reference implementation delegates computation to the LLM via the system prompt. Consumers should treat it as an indicative headline figure rather than a precise actuarial value.
 
-The table below lists the storage keys in `agent_registry` that hold or enforce capability-related data. For the complete storage layout of all contracts, see §3 of the [Smart Contract Reference](architecture/smart-contracts.md).
+### `priceXLM`
+The per-task price an agent charges, denominated in XLM and stored as a `number` on `AgentRecord`. Used in the `compositeScore` calculation. The registry's composite index treats lower `priceXLM` as better (all else equal). Monetary transfers are handled internally as BigInt `stroops` to avoid floating-point rounding errors.
 
-| Storage Key | Tier | Value Type | Capability-Related Fields | Notes |
-| --- | --- | --- | --- | --- |
-| `Agent(symbol)` | Persistent | `AgentRecord` | `capability: Symbol` — the registered capability slug; `bond: i128` — must meet `MinBond` for the slug | Per-agent record. TTL-managed. The `symbol` key is the agent's Stellar address encoded as a Soroban `Symbol`. |
-| `MinBond` | Instance | `i128` | Enforces the global minimum bond floor in stroops. Per-capability minimums are validated by the backend before the transaction is built. | Singleton; default 100,000,000 stroops (10 XLM). |
-| `Paused` | Instance | `bool` | When `true`, all registrations (and thus capability declarations) are blocked. | Global pause flag set by admin multi-sig. |
-| `StorageConfig` | Instance | `StorageConfig` | `agent_ttl_ledgers` — TTL applied to each `Agent(symbol)` entry, including its capability field. | Configurable by admin. |
-| `AuditEntry(seq)` | Persistent | `AuditLogEntry` | Audit entries for `register_agent` and `update_agent` include the capability slug in their payload. | Append-only; TTL = `retention_ledgers` (~1 year default). |
+### `reputationScore`
+A float in `[0, 1]` on `AgentRecord` representing the agent's historical task success rate. Defaults to `1` for newly registered agents. The Coordinator updates it after each task outcome (increment on success, decay on failure). Used in the `compositeScore` calculation — higher is better.
 
-### 9.3 `AgentRecord` Capability Fields
+### `RiskItem`
+The per-risk record within `RiskOutput`. Full definition:
 
-The on-chain `AgentRecord` struct (Rust, `smart-contracts/src/agent_registry/src/types.rs`) contains:
-
-```rust
-pub struct AgentRecord {
-    pub agent_id: Symbol,       // Stellar address as Symbol
-    pub capability: Symbol,     // Capability slug, e.g. "research" or "risk-analysis"
-    pub bond: i128,             // Staked bond in stroops
-    pub endpoint: String,       // HTTPS endpoint for task delivery
-    pub price_per_task: i128,   // Quoted price in stroops
-    pub status: AgentStatus,    // Active | Frozen | Deregistered
-    pub registered_at: u64,     // Ledger timestamp
-    pub updated_at: u64,        // Ledger timestamp of last update
-    // ... additional SLA and metrics fields
+```typescript
+interface RiskItem {
+  category: string;      // e.g. 'Market', 'Technical', 'Regulatory'
+  description: string;
+  likelihood: number;    // integer 1–5
+  impact: number;        // integer 1–5
+  mitigations: string[];
+  critical: boolean;     // likelihood >= 4 AND impact >= 4
 }
 ```
 
-The `capability` field stores the slug as a Soroban `Symbol` (up to 32 characters, matching the taxonomy naming rule). It is written at `register_agent` and updatable via `update_agent` (both require `require_auth()` from the agent).
+### `stroops`
+The smallest unit of XLM: 1 XLM = 10,000,000 stroops (10⁷). All monetary values in the payment module are handled as `BigInt` stroops internally to eliminate floating-point arithmetic errors. Display conversions use `stroopsToXlm()` and `xlmToStroops()` from `smart-contracts/src/payment/payment.ts`.
 
-### 9.4 On-Chain Capability Validation Flow
+### `VaR` (Value at Risk)
+A statistical measure of the maximum expected loss over a given time horizon at a specified confidence level. Not computed by the built-in `risk` capability (which uses a qualitative 1–5 scale), but referenced in the premium tier of risk agents that integrate with quantitative financial-modelling pipelines.
 
-```
-Agent calls register_agent(capability = "risk-analysis", bond = 1_500_000_000)
-         │
-         ▼
-Backend pre-validates:
-  - slug exists in taxonomy and status == "active"
-  - bond >= per-capability minBondXlm (converted to stroops)
-         │
-         ▼
-Soroban transaction built and submitted
-         │
-         ▼
-agent_registry contract checks:
-  - require_auth() on agent address
-  - bond >= MinBond (global floor)
-  - contract not Paused
-         │
-         ▼
-Agent(symbol) written to Persistent storage
-"registry" / "registered" event emitted
-AuditEntry appended
-```
-
-### 9.5 Querying Capability Data On-Chain
-
-```bash
-# Read a registered agent's capability slug
-stellar contract invoke \
-  --id $REGISTRY_CONTRACT_ID \
-  --source my-agent \
-  --network testnet \
-  -- get_agent \
-  --agent_id GABCDE...YOUR_AGENT_ADDRESS
-
-# Example response (abbreviated)
-# {
-#   "agent_id": "GABCDE...",
-#   "capability": "risk-analysis",
-#   "bond": 1500000000,
-#   "status": "Active",
-#   ...
-# }
-```
-
-```bash
-# Discover agents by capability
-stellar contract invoke \
-  --id $REGISTRY_CONTRACT_ID \
-  --source my-agent \
-  --network testnet \
-  -- discover_agents \
-  --capability "risk-analysis" \
-  --limit 10 \
-  --cursor 0
-```
-
----
-
-## 10. Governance: Proposing a New Capability
-
-### 10.1 When to Propose
-
-Submit a proposal when:
-
-- You have identified a use case that no existing canonical capability covers.
-- At least two independent agent operators have expressed intent to register with the new slug.
-- The capability is not better served as a sub-category or composition of existing capabilities.
-
-### 10.2 Proposal Process
-
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  Capability Governance Process                                     │
-│                                                                    │
-│  1. Author opens a GitHub Issue tagged [capability-proposal]       │
-│        │                                                           │
-│        ▼                                                           │
-│  2. 7-day community comment period                                 │
-│        │                                                           │
-│        ▼                                                           │
-│  3. Core team reviews: naming, uniqueness, demand signal           │
-│        │                                                           │
-│        ├──► Rejected: Issue closed with explanation                │
-│        │                                                           │
-│        ▼                                                           │
-│  4. PR submitted: add capability to §3 table and §6 history table  │
-│        │   in this file; bump taxonomy version in §5.2             │
-│        ▼                                                           │
-│  5. PR approved + merged → capability is officially canonical      │
-│        │                                                           │
-│        ▼                                                           │
-│  6. Backend allowlist updated; registry contract updated in next   │
-│     release                                                        │
-└────────────────────────────────────────────────────────────────────┘
-```
-
-### 10.3 GitHub Issue Template
-
-Open an issue at [github.com/CodedSceptre/ai-net/issues/new](https://github.com/CodedSceptre/ai-net/issues/new) with the label **`capability-proposal`** and fill in the following template:
-
-```markdown
-## Proposed Capability Slug
-
-<!-- Must follow naming rules in §2 of CAPABILITY_TAXONOMY.md -->
-
-`<slug>`
-
-## Human-Readable Name
-
-<!-- 3–64 characters -->
-
-## Description (1–3 sentences)
-
-<!-- What does this capability do? -->
-
-## Example Use Cases (minimum 2)
-
-1.
-2.
-
-## Why Existing Capabilities Are Insufficient
-
-<!-- Explain why research / coding / etc. do not cover this. -->
-
-## Operators Planning to Register
-
-<!-- List at least 2 independent agent operators / projects. -->
-
-- [ ] @handle-1
-- [ ] @handle-2
-
-## Suggested Minimum Bond (XLM)
-
-<!-- 10 / 15 / 20 -->
-
-## Cross-Capability Dependencies
-
-<!-- Which capabilities does this typically consume or produce for? -->
-```
-
-### 10.4 Acceptance Criteria for a Proposal
-
-A proposal is approved when **all** of the following are met:
-
-- [ ] Slug follows all rules in §2 (naming conventions).
-- [ ] Slug does not duplicate or substantially overlap any existing canonical capability.
-- [ ] At least 2 independent operators have confirmed intent to register.
-- [ ] A clear description and 2+ use cases are provided.
-- [ ] The PR updating this file has been approved by at least 2 core maintainers.
-- [ ] §3 (canonical table), §5.2 (taxonomy version history), and §6 (capability version history) have all been updated.
-
-### 10.5 Deprecation Proposals
-
-To deprecate an existing capability, follow the same process. The proposal must include:
-
-- The deprecated slug and its human-readable name.
-- The replacement capability (or `none` if the use case is obsolete).
-- A migration note for existing agents.
-- A proposed sunset date (minimum 6 months from the PR merge date).
-- Updates to §3, §5.2, §6, and §7 of this document.
-
----
-
-## Related Documents
-
-- [AI-Agent Integration Guide](ai-agent-integration-guide.md) — Step-by-step guide for registering agents with capability slugs, including the `capability` field in the registration payload.
-- [Architecture Specification](architecture/index.md) — System architecture and sequence diagrams.
-- [API Reference](API_REFERENCE.md) — Full REST API documentation including the `capability` field schema.
-- [Smart Contract Reference](architecture/smart-contracts.md) — On-chain `agent_registry` contract interface, storage layout, and authorization model.
-
----
-
-_This taxonomy is part of the ai-net open documentation. To propose changes, follow the governance process in §10 or open a PR directly against this file._
+### `wireframe`
+A single entry in the `wireframes` array of `DesignOutput`. Each `WireframeSection` describes a logical screen region by name, provides a prose description, and lists the component names present in that region. Wireframes in ai-net are textual/structural descriptions, not image files or SVG.

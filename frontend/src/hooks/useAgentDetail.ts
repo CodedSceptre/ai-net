@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import useSWR from 'swr';
 import { getAgent, getAgentReputation } from '../services/api';
 import type { AgentRecord } from '../types/api';
 import type { AgentReputation } from '../types/agent';
@@ -6,8 +6,6 @@ import type { AgentReputation } from '../types/agent';
 export interface AgentDetailResult {
   agent: AgentRecord | null;
   reputation: AgentReputation | null;
-  reputationHistory?: import('../types/agent').ReputationHistory[];
-  reputationHistoryLoading?: boolean;
   loading: boolean;
   agentLoading: boolean;
   reputationLoading: boolean;
@@ -25,8 +23,6 @@ export interface AgentDetailResult {
 export function useAgentDetail(agentId: string): AgentDetailResult {
   const [agent, setAgent] = useState<AgentRecord | null>(null);
   const [reputation, setReputation] = useState<AgentReputation | null>(null);
-  const [reputationHistory, setReputationHistory] = useState<import('../types/agent').ReputationHistory[]>([]);
-  const [reputationHistoryLoading, setReputationHistoryLoading] = useState(true);
   const [agentLoading, setAgentLoading] = useState(true);
   const [reputationLoading, setReputationLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +36,6 @@ export function useAgentDetail(agentId: string): AgentDetailResult {
 
     setAgentLoading(true);
     setReputationLoading(true);
-    setReputationHistoryLoading(true);
     setError(null);
     setNotFound(false);
 
@@ -77,33 +72,37 @@ export function useAgentDetail(agentId: string): AgentDetailResult {
         }
       });
 
-    import('../services/api').then(({ getAgentReputationHistory }) =>
-      getAgentReputationHistory(agentId)
-        .then((history) => {
-          if (mounted) setReputationHistory(history);
-        })
-        .catch(() => {
-          if (mounted) setReputationHistory([]);
-        })
-        .finally(() => {
-          if (mounted) setReputationHistoryLoading(false);
-        }),
-    );
-
     return () => {
       mounted = false;
     };
   }, [agentId, fetchKey]);
+  const path = agentId ? `/api/agents/${encodeURIComponent(agentId)}` : null;
+  const agentQuery = useSWR(path, () => getAgent(agentId));
+  const reputationQuery = useSWR(path ? `${path}/reputation` : null, () => getAgentReputation(agentId));
+  const historyQuery = useSWR(path ? `${path}/reputation/history` : null, async () => {
+    const { getAgentReputationHistory } = await import('../services/api');
+    return getAgentReputationHistory(agentId);
+  });
 
+  const agent = agentQuery.data ?? null;
+  const reputation = reputationQuery.data ?? null;
+  const reputationHistory = historyQuery.data ?? [];
+  const reputationHistoryLoading = historyQuery.isLoading;
+  const agentLoading = agentQuery.isLoading;
+  const reputationLoading = reputationQuery.isLoading;
+  const requestError = agent ? null : agentQuery.error;
+  const notFound = requestError?.statusCode === 404 ||
+    (requestError instanceof Error && requestError.message.includes('404'));
+  const error = notFound || !requestError ? null :
+    requestError instanceof Error ? requestError.message : 'Failed to load agent';
   const loading = agentLoading && reputationLoading;
-
-  const refetch = () => setFetchKey((k) => k + 1);
+  const refetch = () => {
+    void Promise.allSettled([agentQuery.mutate(), reputationQuery.mutate(), historyQuery.mutate()]);
+  };
 
   return {
     agent,
     reputation,
-    reputationHistory,
-    reputationHistoryLoading,
     loading,
     agentLoading,
     reputationLoading,
