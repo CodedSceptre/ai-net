@@ -1,24 +1,39 @@
-import ModalFocusTrap from './ModalFocusTrap';
-import { useEffect, useRef } from 'react';
+import React, { useEffect, useId, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle } from 'lucide-react';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import styles from './ConfirmDialog.module.css';
 
+export type RiskLevel = 'low' | 'medium' | 'high';
+
 export interface ConfirmDialogProps {
-  /** Whether the dialog is visible */
-  open: boolean;
+  /** Whether the dialog is visible. Alias of {@link ConfirmDialogProps.isOpen}, kept for existing call sites. */
+  open?: boolean;
+  /** Whether the dialog is visible. Takes precedence over {@link ConfirmDialogProps.open}. */
+  isOpen?: boolean;
   /** Short title displayed in the dialog heading */
   title: string;
   /** Main explanation of what the action does */
   description: string;
-  /** Explicit consequence statement (shown in warning box) */
+  /** Explicit consequence statement (rendered in a warning box) */
   consequence?: string;
+  /** Label for the primary destructive button (default: 'Confirm') */
+  confirmLabel?: string;
   /** Label for the dismiss button (default: 'Cancel') */
   cancelLabel?: string;
-  /** Label for the danger confirm button */
-  confirmLabel: string;
+  /** Visual severity of the dialog. Drives icon, border tint and confirm button colour. */
+  risk?: RiskLevel;
+  /** Required for high-risk dialogs: the exact string the user must type to unlock confirm. */
+  confirmString?: string;
+  /** Extra content rendered between the description and the action row (e.g. a reason textarea). */
+  children?: React.ReactNode;
+  /** Disables the confirm button in addition to the high-risk typing gate. */
+  confirmDisabled?: boolean;
+  /** Shows the confirm button in a busy state and disables both actions. */
+  confirmBusy?: boolean;
   /** Called when the user explicitly confirms the action */
   onConfirm: () => void;
-  /** Called when the dialog is dismissed (Cancel or Escape) */
+  /** Called when the dialog is dismissed (Cancel, Escape or backdrop click) */
   onCancel: () => void;
 }
 
@@ -26,137 +41,69 @@ export interface ConfirmDialogProps {
  * Accessible confirmation dialog for destructive actions.
  *
  * Keyboard behaviour:
- *  - Escape   → dismisses (calls onCancel)
- *  - Enter    → does NOT confirm (safe default; user must click Confirm)
- *  - Tab      → cycles focus within dialog (focus trap)
+ *  - Escape → cancels (calls onCancel)
+ *  - Enter  → confirms, unless the high-risk typing gate is still locked or
+ *             focus is inside a textarea (multi-line input)
+ *  - Tab    → cycles focus within the dialog (focus trap)
  *
- * Focus behaviour:
- *  - On open, focus moves to the Cancel button (safe default)
- *  - On close, focus returns to the element that opened the dialog
+ * Focus behaviour (via useFocusTrap):
+ *  - On open, focus moves to the first focusable element — the type-to-confirm
+ *    input for high-risk dialogs, the Cancel button otherwise (safe default)
+ *  - On close, focus returns to the element that had focus when it opened
+ *
+ * Rendering: portals to document.body so nested overlays (e.g. an open agent
+ * detail modal) never clip it.
  */
-export function ConfirmDialog({
-  open,
-  title,
-  description,
-  consequence,
-  cancelLabel = 'Cancel',
-  confirmLabel,
-  onConfirm,
-  onCancel,
-}: ConfirmDialogProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Escape → cancel; block Enter from confirming
-  useEffect(() => {
-    if (!open) return;
-
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      }
-      // Prevent Enter from submitting / triggering the confirm button
-      if (e.key === 'Enter') {
-        const target = e.target as HTMLElement;
-        // Only block Enter when it would activate the confirm button
-        if (target === containerRef.current?.querySelector('[data-confirm]')) {
-          e.preventDefault();
-        }
-      }
-    };
-
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [open, onCancel, containerRef]);
-
-  if (!open) return null;
-
-  const dialogId = 'confirm-dialog';
-  const titleId = `${dialogId}-title`;
-  const descId = `${dialogId}-desc`;
-
-  return (
-    <div data-modal-backdrop className={styles.overlay} onClick={onCancel}>
-      {/* Stop overlay click from closing dialog when clicking inside it */}
-      <ModalFocusTrap>
-        <div
-          ref={containerRef}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={titleId}
-          aria-describedby={descId}
-          className={styles.dialog}
-          tabIndex={-1}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className={styles.iconWrap} aria-hidden="true">
-            <AlertTriangle size={24} />
-          </div>
-
-          <h2 id={titleId} className={styles.title}>
-            {title}
-          </h2>
-
-          <p id={descId} className={styles.body}>
-            {description}
-          </p>
-import React, { useEffect, useState } from 'react';
-import ReactDOM from 'react-dom';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
-import styles from './ConfirmDialog.module.css';
-
-export type RiskLevel = 'low' | 'medium' | 'high';
-
-export interface ConfirmDialogProps {
-  isOpen: boolean;
-  title: string;
-  description: string;
-  confirmLabel?: string;
-  cancelLabel?: string;
-  risk?: RiskLevel;
-  /** Required for high-risk: the exact string the user must type to unlock confirm. */
-  confirmString?: string;
-  onConfirm: () => void;
-  onCancel: () => void;
-}
-
-const RISK_ICON: Record<RiskLevel, string> = {
-  low: 'ℹ',
-  medium: '⚠',
-  high: '⛔',
-};
-
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
+  open,
   isOpen,
   title,
   description,
+  consequence,
   confirmLabel = 'Confirm',
   cancelLabel = 'Cancel',
-  risk = 'low',
+  risk = 'medium',
   confirmString = 'CONFIRM',
+  children,
+  confirmDisabled = false,
+  confirmBusy = false,
   onConfirm,
   onCancel,
 }) => {
+  const visible = isOpen ?? open ?? false;
   const [typedValue, setTypedValue] = useState('');
-  const dialogRef = useFocusTrap<HTMLDivElement>(isOpen);
+  const dialogRef = useFocusTrap<HTMLDivElement>(visible);
 
   const isHighRisk = risk === 'high';
-  const confirmDisabled = isHighRisk && typedValue !== confirmString;
+  const typedGateSatisfied = !isHighRisk || typedValue === confirmString;
+  const confirmBlocked =
+    confirmBusy || confirmDisabled || !typedGateSatisfied;
 
-  // Reset typed value whenever dialog opens/closes.
-  useEffect(() => {
-    if (!isOpen) setTypedValue('');
-  }, [isOpen]);
+  const titleId = useId();
+  const descId = useId();
 
-  // ESC → cancel; Enter → confirm (non-high-risk only).
+  // Reset the typed confirmation whenever the dialog opens/closes.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!visible) setTypedValue('');
+  }, [visible]);
+
+  // Escape → cancel; Enter → confirm (gated, see component docs).
+  useEffect(() => {
+    if (!visible) return;
 
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         onCancel();
-      } else if (e.key === 'Enter' && !isHighRisk) {
+        return;
+      }
+      if (e.key !== 'Enter') return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === 'TEXTAREA') return;
+
+      if (!confirmBlocked) {
         e.preventDefault();
         onConfirm();
       }
@@ -164,41 +111,56 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
     document.addEventListener('keydown', handler, true);
     return () => document.removeEventListener('keydown', handler, true);
-  }, [isOpen, isHighRisk, onConfirm, onCancel]);
+  }, [visible, confirmBlocked, onConfirm, onCancel]);
 
-  if (!isOpen) return null;
+  if (!visible) return null;
 
-  return ReactDOM.createPortal(
-    <div className={styles.backdrop} data-testid="confirm-dialog-backdrop">
+  return createPortal(
+    <div
+      className={styles.backdrop}
+      data-testid="confirm-dialog-backdrop"
+      onClick={onCancel}
+      role="presentation"
+    >
       <div
         ref={dialogRef}
-        role="alertdialog"
+        role="dialog"
         aria-modal="true"
-        aria-labelledby="cd-title"
-        aria-describedby="cd-desc"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         className={`${styles.dialog} ${styles[risk]}`}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
         data-testid="confirm-dialog"
       >
         <div className={styles.header}>
-          <span className={styles.riskIcon} aria-hidden="true">
-            {RISK_ICON[risk]}
+          <span className={styles.iconWrap} aria-hidden="true">
+            <AlertTriangle size={20} />
           </span>
-          <h2 id="cd-title" className={styles.title}>
+          <h2 id={titleId} className={styles.title}>
             {title}
           </h2>
         </div>
 
-        <p id="cd-desc" className={styles.description}>
+        <p id={descId} className={styles.description}>
           {description}
         </p>
 
+        {consequence && (
+          <p className={styles.consequence} role="note">
+            {consequence}
+          </p>
+        )}
+
+        {children && <div className={styles.customContent}>{children}</div>}
+
         {isHighRisk && (
           <div className={styles.typeConfirm}>
-            <label htmlFor="cd-confirm-input" className={styles.typeLabel}>
+            <label htmlFor="confirm-dialog-typed-input" className={styles.typeLabel}>
               Type <strong>{confirmString}</strong> to continue
             </label>
             <input
-              id="cd-confirm-input"
+              id="confirm-dialog-typed-input"
               type="text"
               value={typedValue}
               onChange={(e) => setTypedValue(e.target.value)}
@@ -213,58 +175,26 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
         <div className={styles.actions}>
           <button
-            ref={cancelBtnRef}
             type="button"
             className={styles.cancelBtn}
             onClick={onCancel}
+            disabled={confirmBusy}
             data-testid="confirm-dialog-cancel"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
-            className={styles.confirmBtn}
+            className={`${styles.confirmBtn} ${styles[`confirm${risk.charAt(0).toUpperCase() + risk.slice(1)}`]}`}
             onClick={onConfirm}
-            data-confirm="true"
-            className={`${styles.confirmBtn} ${styles[`confirm${risk.charAt(0).toUpperCase() + risk.slice(1)}` as keyof typeof styles]}`}
-            onClick={onConfirm}
-            disabled={confirmDisabled}
-            aria-disabled={confirmDisabled}
+            disabled={confirmBlocked}
+            aria-disabled={confirmBlocked}
             data-testid="confirm-dialog-confirm"
           >
-            {confirmLabel}
+            {confirmBusy ? `${confirmLabel}…` : confirmLabel}
           </button>
-
-          {consequence && (
-            <p className={styles.consequence} role="note">
-              {consequence}
-            </p>
-          )}
-
-          <div className={styles.actions}>
-            <button
-              type="button"
-              className={styles.cancelBtn}
-              onClick={onCancel}
-              data-testid="confirm-dialog-cancel"
-            >
-              {cancelLabel}
-            </button>
-            <button
-              type="button"
-              className={styles.confirmBtn}
-              onClick={onConfirm}
-              data-confirm="true"
-              data-testid="confirm-dialog-confirm"
-            >
-              {confirmLabel}
-            </button>
-          </div>
         </div>
-      </ModalFocusTrap>
-    </div>
-  );
-}
+      </div>
     </div>,
     document.body,
   );

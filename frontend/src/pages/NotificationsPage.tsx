@@ -1,48 +1,23 @@
-import React from 'react';
-import { Bell, CheckCheck, Inbox } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bell, CheckCheck, Inbox, Trash2 } from 'lucide-react';
+import { AnimatePresence } from 'framer-motion';
 import { useNotifications } from '../hooks/useNotifications';
 import NotificationItem from '../components/notifications/NotificationItem';
+import { notificationService } from '../services/notificationService';
+import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import '../components/notifications/NotificationCenter.css';
 
 /**
  * NotificationsPage — /notifications
  *
- * Full notification history. The header dropdown intentionally shows only the
- * five most recent items; "View All" sends users here.
- */
-export const NotificationsPage: React.FC = () => {
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
-
-  const sortedNotifications = [...notifications].sort((a, b) => {
-    return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-  });
-
-  return (
-    <div className="notifications-page" data-testid="notifications-page">
-      <div className="notifications-page-header">
-        <div className="notifications-page-title-group">
-          <h1 className="notifications-page-title">
-            <Bell size={22} aria-hidden="true" />
-            Notifications
-          </h1>
-          {unreadCount > 0 && (
-            <span className="notification-unread-count-pill" data-testid="notifications-page-unread-badge">
-              {unreadCount} unread
-import React, { useEffect, useState } from 'react';
-import { Bell, CheckCheck, Trash2, Inbox } from 'lucide-react';
-import { AnimatePresence } from 'framer-motion';
-import { useNotifications } from '../hooks/useNotifications';
-import NotificationItem from '../components/notifications/NotificationItem';
-import { notificationService } from '../services/notificationService';
-import { useWallet } from '../hooks/useWallet';
-import '../components/notifications/NotificationCenter.css';
-
-/**
  * Full-page notifications center.
  *
  * Shows the notification list, unread count badge, mark-all-read and
  * clear-all actions, and the push permission prompt banner (shown once
  * per wallet session if the user has not yet decided).
+ *
+ * Clearing every notification is destructive, so it is gated behind the
+ * shared ConfirmDialog.
  */
 const NotificationsPage: React.FC = () => {
   const {
@@ -54,15 +29,17 @@ const NotificationsPage: React.FC = () => {
     isLoading,
   } = useNotifications();
 
-  const { publicKey } = useWallet();
+  const { confirm, ConfirmDialogHost } = useConfirmDialog();
 
   // Push permission prompt banner state
   const [showPermissionBanner, setShowPermissionBanner] = useState(false);
 
   useEffect(() => {
+    const publicKey =
+      localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
     if (!publicKey) return;
     setShowPermissionBanner(notificationService.shouldShowPermissionPrompt(publicKey));
-  }, [publicKey]);
+  }, []);
 
   const handleEnablePush = async () => {
     const permission = await notificationService.requestPermission();
@@ -70,6 +47,8 @@ const NotificationsPage: React.FC = () => {
       await notificationService.registerServiceWorker();
     }
     // Hide banner regardless of outcome — user has made a decision
+    const publicKey =
+      localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
     if (publicKey) {
       notificationService.dismissPermissionPrompt(publicKey);
     }
@@ -77,10 +56,25 @@ const NotificationsPage: React.FC = () => {
   };
 
   const handleDismissBanner = () => {
+    const publicKey =
+      localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
     if (publicKey) {
       notificationService.dismissPermissionPrompt(publicKey);
     }
     setShowPermissionBanner(false);
+  };
+
+  // Destructive action: clearing the whole history requires confirmation.
+  const handleClearAll = async () => {
+    const confirmed = await confirm({
+      title: 'Clear all notifications',
+      description: 'You are about to permanently remove every notification from your history.',
+      consequence: 'Cleared notifications cannot be recovered. Future events still arrive normally.',
+      confirmLabel: 'Clear All',
+      cancelLabel: 'Keep Notifications',
+      risk: 'medium',
+    });
+    if (confirmed) clearAll();
   };
 
   // Sort notifications newest first
@@ -131,13 +125,14 @@ const NotificationsPage: React.FC = () => {
       <div className="notifications-page-header">
         <div className="notifications-page-title-group">
           <h1 className="notifications-page-title">
+            <Bell size={22} aria-hidden="true" />
             Notifications
             {unreadCount > 0 && (
               <span
                 className="notification-unread-count-pill"
-                data-testid="page-unread-badge"
+                data-testid="notifications-page-unread-badge"
               >
-                {unreadCount} new
+                {unreadCount} unread
               </span>
             )}
           </h1>
@@ -148,44 +143,6 @@ const NotificationsPage: React.FC = () => {
           )}
         </div>
 
-        {unreadCount > 0 && (
-          <button
-            type="button"
-            className="mark-all-read-btn"
-            onClick={markAllAsRead}
-            aria-label="Mark all as read"
-            data-testid="mark-all-read-btn"
-          >
-            <CheckCheck size={14} aria-hidden="true" />
-            <span>Mark all as read</span>
-          </button>
-        )}
-      </div>
-
-      {sortedNotifications.length === 0 ? (
-        <div
-          className="notifications-page-empty"
-          data-testid="notifications-page-empty-state"
-        >
-          <div className="empty-state-icon-wrapper">
-            <Inbox size={28} className="empty-state-icon" aria-hidden="true" />
-          </div>
-          <p className="empty-state-title">No notifications yet</p>
-          <p className="empty-state-subtitle">
-            We'll alert you when tasks update or payments settle.
-          </p>
-        </div>
-      ) : (
-        <div className="notifications-page-list" role="feed" aria-label="All notifications">
-          {sortedNotifications.map((notification) => (
-            <NotificationItem
-              key={notification.id}
-              notification={notification}
-              onMarkAsRead={markAsRead}
-            />
-          ))}
-        </div>
-      )}
         <div className="notifications-page-actions">
           {unreadCount > 0 && (
             <button
@@ -195,7 +152,7 @@ const NotificationsPage: React.FC = () => {
               aria-label="Mark all notifications as read"
               data-testid="mark-all-read-btn"
             >
-              <CheckCheck size={15} />
+              <CheckCheck size={15} aria-hidden="true" />
               <span>Mark all as read</span>
             </button>
           )}
@@ -203,12 +160,12 @@ const NotificationsPage: React.FC = () => {
             <button
               type="button"
               className="clear-all-btn"
-              onClick={clearAll}
+              onClick={handleClearAll}
               aria-label="Clear all notifications"
               title="Clear all"
               data-testid="clear-all-btn"
             >
-              <Trash2 size={14} />
+              <Trash2 size={14} aria-hidden="true" />
               <span>Clear all</span>
             </button>
           )}
@@ -225,10 +182,10 @@ const NotificationsPage: React.FC = () => {
         {sortedNotifications.length === 0 && !isLoading ? (
           <div
             className="notification-empty-state"
-            data-testid="notifications-empty-state"
+            data-testid="notifications-page-empty-state"
           >
             <div className="empty-state-icon-wrapper">
-              <Inbox size={36} className="empty-state-icon" />
+              <Inbox size={36} className="empty-state-icon" aria-hidden="true" />
             </div>
             <p className="empty-state-title">No notifications yet</p>
             <p className="empty-state-subtitle">
@@ -250,6 +207,8 @@ const NotificationsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ConfirmDialogHost />
     </div>
   );
 };

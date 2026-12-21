@@ -1,5 +1,4 @@
 import ModalFocusTrap from '../common/ModalFocusTrap';
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink, X } from 'lucide-react'
 import type { AgentRecord } from '../../types/api'
@@ -8,7 +7,7 @@ import { useAgentReputation } from '../../hooks/useAgentReputation'
 import { AgentReputationRadar } from './AgentReputationRadar'
 import { AgentReputationTrend } from './AgentReputationTrend'
 import { SkeletonText } from '../common/Skeleton'
-import { ConfirmDialog } from '../common/ConfirmDialog'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import styles from './AgentDetailModal.module.css'
 
 const STELLAR_EXPLORER = 'https://stellar.expert/explorer/testnet'
@@ -22,14 +21,33 @@ interface AgentDetailModalProps {
 
 export function AgentDetailModal({ agent, onClose, onDeregister }: AgentDetailModalProps) {
   const { t } = useTranslation()
-  const [showDeregisterConfirm, setShowDeregisterConfirm] = useState(false)
+  const { confirm, isConfirmOpen, ConfirmDialogHost } = useConfirmDialog()
   // Called unconditionally (hook rules) — it no-ops on an empty id, which is
   // what the closed-modal case passes.
   const { data: reputationData, loading: reputationLoading } = useAgentReputation(agent?.id ?? '')
 
-  const handleDeregisterConfirm = () => {
-    setShowDeregisterConfirm(false)
-    if (agent && onDeregister) onDeregister(agent.id)
+  // Destructive action: deregistration always goes through the shared
+  // confirmation dialog before the parent callback fires.
+  const handleDeregisterClick = async () => {
+    if (!agent || !onDeregister) return
+
+    const confirmed = await confirm({
+      title: t('agent.deregisterConfirm.title', { defaultValue: 'Deregister Agent?' }),
+      description: t('agent.deregisterConfirm.description', {
+        defaultValue: `You are about to permanently deregister "${agent.name}" from the network.`,
+      }),
+      consequence: t('agent.deregisterConfirm.consequence', {
+        defaultValue:
+          'This agent will be removed from the registry. All task history associations will be lost and cannot be recovered.',
+      }),
+      confirmLabel: t('agent.deregisterConfirm.confirm', { defaultValue: 'Deregister Agent' }),
+      cancelLabel: t('common.cancel', { defaultValue: 'Cancel' }),
+      risk: 'high',
+      confirmString: 'DEREGISTER',
+    })
+
+    if (!confirmed) return
+    onDeregister(agent.id)
     onClose()
   }
 
@@ -45,7 +63,7 @@ export function AgentDetailModal({ agent, onClose, onDeregister }: AgentDetailMo
       role="presentation"
     >
       {/* Dialog — stops click propagation to backdrop */}
-      <ModalFocusTrap onEscape={onClose}>
+      <ModalFocusTrap onEscape={onClose} paused={isConfirmOpen}>
         <div
           role="dialog"
           aria-modal="true"
@@ -168,7 +186,7 @@ export function AgentDetailModal({ agent, onClose, onDeregister }: AgentDetailMo
               <button
                 type="button"
                 className={styles.deregisterButton}
-                onClick={() => setShowDeregisterConfirm(true)}
+                onClick={handleDeregisterClick}
                 data-testid="deregister-agent-btn"
               >
                 {t('agent.modal.deregister', { defaultValue: 'Deregister Agent' })}
@@ -176,16 +194,7 @@ export function AgentDetailModal({ agent, onClose, onDeregister }: AgentDetailMo
             </div>
           )}
 
-          <ConfirmDialog
-            open={showDeregisterConfirm}
-            title={t('agent.deregisterConfirm.title', { defaultValue: 'Deregister Agent?' })}
-            description={t('agent.deregisterConfirm.description', { defaultValue: `You are about to permanently deregister "${agent.name}" from the network.` })}
-            consequence={t('agent.deregisterConfirm.consequence', { defaultValue: 'This agent will be removed from the registry. All task history associations will be lost and cannot be recovered.' })}
-            confirmLabel={t('agent.deregisterConfirm.confirm', { defaultValue: 'Deregister Agent' })}
-            cancelLabel={t('common.cancel', { defaultValue: 'Cancel' })}
-            onConfirm={handleDeregisterConfirm}
-            onCancel={() => setShowDeregisterConfirm(false)}
-          />
+          <ConfirmDialogHost />
         </div>
       </ModalFocusTrap>
     </div>

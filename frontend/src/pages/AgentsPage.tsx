@@ -1,4 +1,3 @@
-import ModalFocusTrap from '../components/common/ModalFocusTrap';
 /**
  * AgentsPage
  *
@@ -21,14 +20,25 @@ import ModalFocusTrap from '../components/common/ModalFocusTrap';
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams, useNavigate } from 'react-router-dom'
-import { ArrowDownUp, Check, ChevronDown, Filter, LayoutGrid, List, Plus, X } from 'lucide-react'
+import {
+  ArrowDownUp,
+  Check,
+  ChevronDown,
+  Filter,
+  LayoutGrid,
+  List,
+  Plus,
+  Users,
+  X,
+} from 'lucide-react'
 
 import { useInfiniteAgents } from '../hooks/useInfiniteAgents'
 import { AgentCardSkeleton as AgentCardSkeletonCompact } from '../components/agents/AgentCardSkeleton'
-import { useNavigate } from 'react-router-dom'
-import { LayoutGrid, List, Users, Plus } from 'lucide-react'
+import ModalFocusTrap from '../components/common/ModalFocusTrap'
 
 import { useAgentRegistry } from '../hooks/useAgentRegistry'
+import { deregisterAgent } from '../services/api'
+import { useToast } from '../hooks/useToast'
 import { useAgentFilters } from '../hooks/useAgentFilters'
 import { AgentTable } from '../components/agents/AgentTable'
 import { AgentFilterPanel } from '../components/agents/AgentFilterPanel'
@@ -221,6 +231,7 @@ function AgentsPage() {
   }, [agents])
   const [searchParams, setSearchParams] = useSearchParams()
   const { agents, loading, error, refetch } = useAgentRegistry()
+  const { showToast } = useToast()
   const [selected, setSelected] = useState<AgentRecord | null>(null)
   const [viewMode, setViewMode] = useState<ViewMode>('card')
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null)
@@ -228,6 +239,25 @@ function AgentsPage() {
   const [tabletFiltersOpen, setTabletFiltersOpen] = useState(false)
   const [compareAgents, setCompareAgents] = useState<AgentRecord[]>([])
   const touchStart = useRef<{ agentId: string; x: number } | null>(null)
+
+  // Destructive action: the shared ConfirmDialog inside AgentDetailModal
+  // gates this callback — it only runs after the user explicitly confirms.
+  const handleDeregister = useCallback(
+    async (agentId: string) => {
+      try {
+        await deregisterAgent(agentId)
+        showToast(
+          t('agent.deregisterToast.success', { defaultValue: 'Agent deregistered from the network' }),
+          'success',
+        )
+        refetch()
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to deregister agent'
+        showToast(t('agent.deregisterToast.error', { defaultValue: message }), 'error')
+      }
+    },
+    [refetch, showToast, t],
+  )
 
   // Filter/sort state derived from URL
   const filters = useMemo(
@@ -768,7 +798,11 @@ function AgentsPage() {
         </>
       )}
 
-      <AgentDetailModal agent={selected} onClose={() => setSelected(null)} />
+      <AgentDetailModal
+        agent={selected}
+        onClose={() => setSelected(null)}
+        onDeregister={handleDeregister}
+      />
     </div>
   )
 }

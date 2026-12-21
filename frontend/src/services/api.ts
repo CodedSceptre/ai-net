@@ -169,6 +169,13 @@ export const getAgentReputation = async (id: string): Promise<import('../types/a
 export const getAgentReputationHistory = async (
   id: string,
 ): Promise<import('../types/agent').ReputationHistory[]> => {
-  return apiClient.get<import('../types/agent').ReputationHistory[]>(`/api/agents/${encodeURIComponent(id)}/reputation-history`);
   return apiClient.get<import('../types/agent').ReputationHistory[]>(`/api/agents/${encodeURIComponent(id)}/reputation/history`, undefined, true);
+};
+
+/**
+ * Deregisters an agent from the on-chain registry (`DELETE /api/agents/:id`).
+ * Mutating via `request` also invalidates the cached agent/stats SWR keys.
+ */
+export const deregisterAgent = async (id: string): Promise<void> => {
+  await apiClient.delete(`/api/agents/${encodeURIComponent(id)}`);
 };
