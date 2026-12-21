@@ -21,12 +21,12 @@ export default defineConfig({
     setupFiles: './vitest.setup.ts',
     globals: true,
     include: ['src/**/*.test.{ts,tsx}'],
-    exclude: ['tests/e2e/**', 'node_modules/**'],
+    exclude: ['src/**/*.stories.{ts,tsx}', 'tests/e2e/**', 'node_modules/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
       include: ['src/**/*.{ts,tsx}'],
-      exclude: ['src/**/*.d.ts', 'src/**/*.test.{ts,tsx}', 'src/main.tsx', 'src/mocks/**'],
+      exclude: ['src/**/*.d.ts', 'src/**/*.test.{ts,tsx}', 'src/**/*.stories.{ts,tsx}', 'src/main.tsx', 'src/mocks/**'],
       thresholds: {
         lines: 70,
         functions: 70,

@@ -13,7 +13,9 @@
     "test:e2e": "playwright test",
     "lint": "eslint src --ext .ts,.tsx",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\"",
-    "format:fix": "prettier --write \"src/**/*.{ts,tsx,css}\""
+    "format:fix": "prettier --write \"src/**/*.{ts,tsx,css}\"",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "dependencies": {
     "@hookform/resolvers": "3.9.1",
@@ -58,7 +60,15 @@
     "typescript": "5.9.3",
     "vite": "5.4.21",
     "vitest": "2.1.9",
-    "ws": "^8.17.0"
+    "ws": "^8.17.0",
+    "storybook": "^11.0.7",
+    "@storybook/react-vite": "^11.0.7",
+    "@chromatic-com/storybook": "latest",
+    "@storybook/addon-vitest": "^11.0.7",
+    "@storybook/addon-a11y": "^11.0.7",
+    "@storybook/addon-docs": "^11.0.7",
+    "@vitest/coverage-v8": "2.1.9",
+    "playwright": "latest"
   },
   "msw": {
     "workerDirectory": [
