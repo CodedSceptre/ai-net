@@ -80,3 +80,25 @@ terraform -chdir=infra apply production.plan
 
 Review the proposed changes before applying. After deployment, check the
 frontend at `/healthz` and the backend at `/health` on the HTTPS domain.
+
+---
+
+## Local Dev Cluster (kind / minikube)
+
+A lightweight dev overlay lets you spin up a local cluster that mirrors production wiring without cloud costs.
+
+**Quick start:**
+
+```bash
+kind create cluster --name ai-net-dev
+make dev-up
+```
+
+See [`infra/k8s/dev/README.md`](k8s/dev/README.md) for full prerequisites and configuration options.
+
+**Tear down:**
+
+```bash
+make dev-down
+kind delete cluster --name ai-net-dev
+```
