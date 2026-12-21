@@ -12,11 +12,7 @@ import i18n from "./i18n";
 import { WalletProvider } from "./context/WalletContext";
 import { ToastProvider } from "./context/ToastContext";
 import { ThemeProvider } from "./context/ThemeContext";
-import { NotFoundPage } from "./pages/NotFoundPage";
-import ServerErrorPage from "./pages/ServerErrorPage";
-import ForbiddenPage from "./pages/ForbiddenPage";
 import AppShell from "./components/layout/AppShell";
-import LandingPage from "./pages/LandingPage";
 import ErrorBoundary, {
   RouteErrorBoundary,
 } from "./components/common/ErrorBoundary";
@@ -34,23 +30,37 @@ import {
 import RouteProgressBar from "./components/layout/RouteProgressBar";
 import { OnboardingProvider } from "./context/OnboardingContext";
 import "./components/common/Toast.css";
-const PaymentsPage = lazy(() => import("./pages/PaymentsPage"));
-const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
+
+// Keep page modules out of the initial bundle. Each route is loaded only when
+// it is visited; the named-export adapters expose the default shape React.lazy
+// expects without changing the page modules' public APIs.
+const LandingPage = lazy(() => import("./pages/LandingPage"));
+const NotFoundPage = lazy(() =>
+  import("./pages/NotFoundPage").then((module) => ({
+    default: module.NotFoundPage,
+  })),
+);
+const ServerErrorPage = lazy(() => import("./pages/ServerErrorPage"));
+const ForbiddenPage = lazy(() => import("./pages/ForbiddenPage"));
 const DashboardPage = lazy(() =>
   import("./pages/dashboard").then((module) => ({
     default: module.DashboardPage,
   })),
 );
 const WalletPage = lazy(() => import("./pages/WalletPage"));
+const ProfilePage = lazy(() => import("./pages/ProfilePage"));
+const PaymentsPage = lazy(() => import("./pages/PaymentsPage"));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
 const AgentsPage = lazy(() => import("./pages/AgentsPage"));
+const AgentDetailPage = lazy(() => import("./pages/AgentDetailPage"));
 const NewTaskPage = lazy(() => import("./pages/tasks/NewTaskPage"));
 const TaskHistoryPage = lazy(() => import("./pages/tasks/TaskHistoryPage"));
-const PaymentReceiptPage = lazy(() => import("./pages/tasks/PaymentReceiptPage"));
+const PaymentReceiptPage = lazy(() =>
+  import("./pages/tasks/PaymentReceiptPage"),
+);
 const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
 const RendererDemoPage = lazy(() => import("./pages/RendererDemoPage"));
-const ProfilePage = lazy(() => import("./pages/ProfilePage"));
-
-const RouteLoadingFallback = () => <RouteLoader />;
+const StatusPage = lazy(() => import("./pages/StatusPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -61,21 +71,14 @@ const queryClient = new QueryClient({
   },
 });
 
-// Lazy-loaded page components
-const AgentDetailPage = lazy(() => import("./pages/AgentDetailPage"));
-const StatusPage = lazy(() => import("./pages/StatusPage"));
-
-// Lives INSIDE <Router> and the theme/wallet providers: useCommandPalette()
-// calls useNavigate(), useTheme() and useWallet(), which all require their
-// context providers to be mounted above this component.
-
-/** Keeps the progress bar running while a lazy route chunk is loading. */
+/** Drives the progress indicator while a route's lazy chunk is loading. */
 const SuspenseProgress: React.FC = () => {
   useEffect(() => {
     progressStart();
     return () => progressDone();
   }, []);
-  return <RouteLoadingFallback />;
+
+  return <RouteLoader />;
 };
 
 /** Re-keys on navigation so the CSS enter animation replays on every route change. */
@@ -83,6 +86,7 @@ const RouteTransition: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { pathname } = useLocation();
+
   return (
     <div key={pathname} className="route-transition">
       {children}
@@ -97,80 +101,13 @@ const RoutedContent: React.FC = () => {
 
   return (
     <>
-      <Routes>
-        <Route path="/" element={<LandingPage />} />
-        <Route
-          path="/*"
-          element={
-            <AppShell>
-              <Suspense fallback={<SuspenseProgress />}>
-                <RouteTransition>
-                <Routes>
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <RouteErrorBoundary label="Dashboard">
-                        <ProtectedRoute>
-                          <DashboardPage />
-                        </ProtectedRoute>
-                      </RouteErrorBoundary>
-                    }
-                  />
-                  <Route
-                    path="/wallet"
-                    element={
-                      <RouteErrorBoundary label="Wallet">
-                        <ProtectedRoute>
-                          <WalletPage />
-                        </ProtectedRoute>
-                      </RouteErrorBoundary>
-                    }
-                  />
-                  <Route
-                    path="/profile"
-                    element={
-                      <RouteErrorBoundary label="Profile">
-                        <ProtectedRoute>
-                          <ProfilePage />
-                        </ProtectedRoute>
-                      </RouteErrorBoundary>
-                    }
-                  />
-                  <Route
-                    path="/payments"
-                    element={
-                      <ProtectedRoute>
-                        <PaymentsPage />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route path="/marketplace" element={<Navigate to="/agents" replace />} />
-                  <Route path="/tasks" element={<Navigate to="/tasks/history" replace />} />
-                  <Route
-                    path="/notifications"
-                    element={
-                      <ProtectedRoute>
-                        <NotificationsPage />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route path="/forbidden" element={<ForbiddenPage />} />
-                  <Route path="/server-error" element={<ServerErrorPage />} />
-                  <Route path="/status" element={<StatusPage />} />
-                  <Route path="/forbidden" element={<ForbiddenPage />} />
-                  <Route path="/server-error" element={<ServerErrorPage />} />
-                  <Route
-                    path="/agents/:id"
-                    element={
-                      <ProtectedRoute>
-                        <AgentDetailPage />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/tasks/new"
-                    element={
-                      <RouteErrorBoundary label="New Task">
+      <Suspense fallback={<SuspenseProgress />}>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route
+            path="/*"
+            element={
+              <AppShell>
                 <RouteTransition>
                   <Routes>
                     <Route
@@ -194,6 +131,16 @@ const RoutedContent: React.FC = () => {
                       }
                     />
                     <Route
+                      path="/profile"
+                      element={
+                        <RouteErrorBoundary label="Profile">
+                          <ProtectedRoute>
+                            <ProfilePage />
+                          </ProtectedRoute>
+                        </RouteErrorBoundary>
+                      }
+                    />
+                    <Route
                       path="/payments"
                       element={
                         <ProtectedRoute>
@@ -201,8 +148,14 @@ const RoutedContent: React.FC = () => {
                         </ProtectedRoute>
                       }
                     />
-                    <Route path="/marketplace" element={<Navigate to="/agents" replace />} />
-                    <Route path="/tasks" element={<Navigate to="/tasks/history" replace />} />
+                    <Route
+                      path="/marketplace"
+                      element={<Navigate to="/agents" replace />}
+                    />
+                    <Route
+                      path="/tasks"
+                      element={<Navigate to="/tasks/history" replace />}
+                    />
                     <Route
                       path="/notifications"
                       element={
@@ -213,6 +166,7 @@ const RoutedContent: React.FC = () => {
                     />
                     <Route path="/forbidden" element={<ForbiddenPage />} />
                     <Route path="/server-error" element={<ServerErrorPage />} />
+                    <Route path="/status" element={<StatusPage />} />
                     <Route
                       path="/agents"
                       element={
@@ -231,25 +185,6 @@ const RoutedContent: React.FC = () => {
                         </ProtectedRoute>
                       }
                     />
-                  <Route
-                    path="/agents"
-                    element={
-                      <RouteErrorBoundary label="Agents">
-                        <ProtectedRoute>
-                          <AgentsPage />
-                        </ProtectedRoute>
-                      </RouteErrorBoundary>
-                    }
-                  />
-                    <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
-                    <Route path="/agents" element={
-                      <RouteErrorBoundary label="Agents">
-                        <ProtectedRoute><AgentsPage /></ProtectedRoute>
-                      </RouteErrorBoundary>
-                    } />
-                    <Route path="/forbidden" element={<ForbiddenPage />} />
-                    <Route path="/server-error" element={<ServerErrorPage />} />
-                    <Route path="/agents/:id" element={<ProtectedRoute><AgentDetailPage /></ProtectedRoute>} />
                     <Route
                       path="/tasks/new"
                       element={
@@ -299,11 +234,11 @@ const RoutedContent: React.FC = () => {
                     <Route path="*" element={<NotFoundPage />} />
                   </Routes>
                 </RouteTransition>
-              </Suspense>
-            </AppShell>
-          }
-        />
-      </Routes>
+              </AppShell>
+            }
+          />
+        </Routes>
+      </Suspense>
 
       <RouteProgressBar />
       <CommandPalette
@@ -311,7 +246,6 @@ const RoutedContent: React.FC = () => {
         onClose={closePalette}
         commands={commands}
       />
-
     </>
   );
 };
