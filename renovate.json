@@ -92,32 +92,6 @@
       "labels": ["dependencies", "major-update"]
     },
     {
-      "description": "npm minor updates: schedule to weekly merge window, no automerge",
-      "matchManagers": ["npm"],
-      "matchUpdateTypes": ["minor"],
-      "automerge": false,
-      "schedule": ["every weekend"],
-      "labels": ["dependencies", "minor-update"]
-    },
-    {
-      "description": "Cargo minor updates: schedule to weekly merge window, no automerge",
-      "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["minor"],
-      "automerge": false,
-      "schedule": ["every weekend"],
-      "labels": ["dependencies", "minor-update"]
-    },
-    {
-      "description": "Group all Stellar SDK updates (npm + Cargo) — manual review required due to breaking change history",
-      "matchPackageNames": ["@stellar/stellar-sdk", "stellar-sdk"],
-      "groupName": "stellar-sdk",
-      "groupSlug": "stellar-sdk",
-      "automerge": false,
-      "stabilityDays": 7,
-      "reviewers": ["team:devops"],
-      "labels": ["stellar-sdk", "requires-manual-review"]
-    },
-    {
       "description": "Pin Stellar SDK npm package — always requires manual review, never automerge",
       "matchPackageNames": ["@stellar/stellar-sdk", "stellar-sdk"],
       "matchManagers": ["npm"],
