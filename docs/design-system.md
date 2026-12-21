@@ -2,6 +2,21 @@
 
 The design system is driven by `frontend/src/styles/tokens.css` and exposed to Tailwind through `frontend/tailwind.config.js`. Components should consume semantic tokens instead of raw colors, radii, shadows, or spacing values.
 
+## Storybook Token Documentation
+
+The **Design Tokens** section in Storybook provides an interactive reference for all tokens with live swatches, dark/light mode comparison, and usage guidelines. Run it locally with:
+
+```bash
+cd frontend
+npm run storybook
+# opens at http://localhost:6006
+# Navigate to: Design Tokens → Colours / Spacing / Typography / Radii / Shadows / Agent Tokens
+```
+
+Stories live in `frontend/src/stories/design-tokens/`. They read tokens directly from the CSS variables at runtime, so the documentation always reflects the current `tokens.css` values.
+
+Use the **Theme** toolbar toggle in Storybook to compare dark and light token values side-by-side.
+
 ## Token Groups
 
 | Group | Examples | Usage |
