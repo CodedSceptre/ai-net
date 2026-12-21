@@ -9,6 +9,7 @@
 [![Stellar](https://img.shields.io/badge/Built%20on-Stellar-blue)](https://stellar.org)
 [![Contributions Welcome](https://img.shields.io/badge/contributions-welcome-brightgreen.svg)](CONTRIBUTING.md)
 [![Good First Issues](https://img.shields.io/github/issues/Epta-Node/ai-net/good%20first%20issue)](https://github.com/Epta-Node/ai-net/issues?q=label%3A%22good+first+issue%22)
+[![Security Scan](https://github.com/CodedTerminal/ai-net/actions/workflows/build-push.yml/badge.svg?label=security-scan)](https://github.com/CodedTerminal/ai-net/actions/workflows/build-push.yml)
 
 ---
 

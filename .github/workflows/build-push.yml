@@ -11,6 +11,7 @@ permissions:
   contents: read
   id-token: write       # required for keyless cosign OIDC signing
   packages: write       # required if pushing to GHCR
+  security-events: write  # required for uploading SARIF to GitHub Security tab
 
 concurrency:
   group: build-push-${{ github.ref }}
@@ -93,6 +94,38 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      # ── Trivy vulnerability scan ────────────────────────────────────────────
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.tags.outputs.primary }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: infra/.trivyignore
+          exit-code: '0'
+
+      - name: Upload Trivy SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-${{ matrix.service }}
+
+      - name: Fail on CRITICAL CVEs
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${{ github.workspace }}/infra/.trivyignore:/root/.trivyignore" \
+            aquasec/trivy:0.57.1 image \
+            --severity CRITICAL \
+            --ignore-unfixed \
+            --ignorefile /root/.trivyignore \
+            --exit-code 1 \
+            "${{ steps.tags.outputs.primary }}" \
+          || (echo "CRITICAL CVEs found — failing build" && exit 1)
 
       # ── Install cosign ──────────────────────────────────────────────────────
       - name: Install cosign
