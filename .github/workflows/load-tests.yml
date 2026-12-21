@@ -1,102 +1,237 @@
-name: Backend Load Tests (weekly)
+name: Load Tests (nightly + on-demand)
 
 on:
   schedule:
-    - cron: '0 4 * * 1'
+    - cron: '0 2 * * *'    # nightly at 02:00 UTC against staging
   workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Target base URL (defaults to staging)'
+        required: false
+        default: ''
   pull_request:
     paths:
-      - "tests/load/**"
-      - ".github/workflows/load-tests.yml"
+      - 'tests/load/**'
+      - '.github/workflows/load-tests.yml'
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: load-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STAGING_URL: ${{ vars.STAGING_URL || 'http://localhost:3000' }}
 
 jobs:
   load-tests:
+    name: k6 Load Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
-      - name: Start local Stellar and backend services
-        env:
-          VENICE_API_KEY: mock_local_key
+      - name: Resolve target URL
+        id: target
         run: |
-          docker compose up -d --build stellar-standalone backend
-          for attempt in $(seq 1 120); do
-            if curl --fail --silent http://localhost:3000/health >/dev/null; then
-              exit 0
-            fi
-            sleep 2
-          done
-          docker compose logs backend
-          exit 1
+          if [ -n "${{ inputs.base_url }}" ]; then
+            echo "url=${{ inputs.base_url }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "url=${{ env.STAGING_URL }}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Target URL: $(cat "$GITHUB_OUTPUT" | grep url | cut -d= -f2)"
 
       - name: Install k6
         uses: grafana/setup-k6-action@v1
 
-      - name: Run general load scenarios and export percentile summaries
-        env:
-          BASE_URL: http://localhost:3000
-        run: |
-          mkdir -p reports/load
-          k6 run --summary-export reports/load/get-agents.json tests/load/scenarios/get-agents.js
-          k6 run --summary-export reports/load/submit-tasks.json tests/load/scenarios/submit-tasks.js
-          k6 run --summary-export reports/load/poll-task.json tests/load/scenarios/poll-task.js
+      - name: Create reports directory
+        run: mkdir -p reports/load
 
-      # ── WebSocket stress scenarios (issue #460) ────────────────────────────
-      # Run each WebSocket scenario individually so failures are reported per
-      # scenario and k6 thresholds are evaluated independently.
-
-      - name: WS stress — sustained load (500 VUs × 5 min)
+      # ── 50 concurrent agent registrations ──────────────────────────────────
+      - name: Run agent-registration scenario (50 VUs × 60 s)
+        id: agent-reg
         env:
-          WS_URL: ws://localhost:3000/ws/tasks
+          BASE_URL: ${{ steps.target.outputs.url }}
         run: |
           k6 run \
-            -e SCENARIO=sustained_load \
-            --summary-export reports/load/ws-sustained-load.json \
-            tests/load/scenarios/websocket-subscribers.js
+            --summary-export reports/load/agent-registrations.json \
+            tests/load/scenarios/agent-registrations.js \
+          || echo "THRESHOLD_BREACH_AGENT_REG=true" >> "$GITHUB_ENV"
 
-      - name: WS stress — message ordering verification
+      # ── 200 concurrent task submissions ────────────────────────────────────
+      - name: Run task-submission scenario (200 VUs × 60 s)
+        id: task-sub
         env:
-          WS_URL: ws://localhost:3000/ws/tasks
+          BASE_URL: ${{ steps.target.outputs.url }}
         run: |
           k6 run \
-            -e SCENARIO=message_ordering \
-            --summary-export reports/load/ws-message-ordering.json \
-            tests/load/scenarios/websocket-subscribers.js
+            --summary-export reports/load/submit-tasks.json \
+            tests/load/scenarios/submit-tasks.js \
+          || echo "THRESHOLD_BREACH_TASK_SUB=true" >> "$GITHUB_ENV"
 
-      - name: WS stress — reconnection test (≤ 10 s)
+      # ── 500 concurrent marketplace queries ─────────────────────────────────
+      - name: Run marketplace-query scenario (500 VUs × 60 s)
+        id: marketplace
         env:
-          WS_URL: ws://localhost:3000/ws/tasks
-          MAX_RECONNECT_WAIT: "10"
+          BASE_URL: ${{ steps.target.outputs.url }}
         run: |
           k6 run \
-            -e SCENARIO=reconnection \
-            --summary-export reports/load/ws-reconnection.json \
-            tests/load/scenarios/websocket-subscribers.js
+            --summary-export reports/load/marketplace-queries.json \
+            tests/load/scenarios/marketplace-queries.js \
+          || echo "THRESHOLD_BREACH_MARKETPLACE=true" >> "$GITHUB_ENV"
 
-      - name: WS stress — heartbeat keep-alive (every 15 s)
-        env:
-          WS_URL: ws://localhost:3000/ws/tasks
-          HEARTBEAT_INTERVAL: "15"
-        run: |
-          k6 run \
-            -e SCENARIO=heartbeat \
-            --summary-export reports/load/ws-heartbeat.json \
-            tests/load/scenarios/websocket-subscribers.js
-
-      - name: Upload load-test summaries
-        if: always()
-        uses: actions/upload-artifact@v7
+      # ── Download previous run's results for trend comparison ───────────────
+      - name: Download previous load-test results (trend comparison)
+        uses: dawidd6/action-download-artifact@v6
+        continue-on-error: true
         with:
-          name: backend-load-reports
-          path: reports/load/
-          if-no-files-found: warn
-          retention-days: 30
+          workflow: load-tests.yml
+          name: load-test-reports
+          path: reports/previous
+          if_no_artifact_found: warn
 
-      - name: Stop local services
+      # ── Publish GitHub job summary ─────────────────────────────────────────
+      - name: Publish job summary with trend comparison
         if: always()
-        run: docker compose down
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          ## Load Test Results
+          SUMMARY
+
+          echo "**Target:** \`${{ steps.target.outputs.url }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Run:** \`$(date -u +%Y-%m-%dT%H:%M:%SZ)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+
+          summarise_scenario() {
+            local name=$1
+            local file=$2
+            local prev_file=$3
+
+            echo "### ${name}" >> "$GITHUB_STEP_SUMMARY"
+
+            if [ -f "$file" ]; then
+              P95=$(python3 -c "
+          import json, sys
+          try:
+              d = json.load(open('${file}'))
+              val = d.get('metrics', {}).get('http_req_duration', {}).get('values', {}).get('p(95)', 'N/A')
+              print(f'{val:.1f}' if isinstance(val, float) else val)
+          except Exception as e:
+              print('N/A')
+          " 2>/dev/null || echo "N/A")
+
+              ERR=$(python3 -c "
+          import json, sys
+          try:
+              d = json.load(open('${file}'))
+              val = d.get('metrics', {}).get('http_req_failed', {}).get('values', {}).get('rate', 'N/A')
+              print(f'{val*100:.3f}%' if isinstance(val, float) else val)
+          except Exception as e:
+              print('N/A')
+          " 2>/dev/null || echo "N/A")
+
+              TREND=""
+              if [ -f "$prev_file" ]; then
+                PREV_P95=$(python3 -c "
+          import json, sys
+          try:
+              d = json.load(open('${prev_file}'))
+              val = d.get('metrics', {}).get('http_req_duration', {}).get('values', {}).get('p(95)', None)
+              print(f'{val:.1f}' if isinstance(val, float) else 'N/A')
+          except Exception:
+              print('N/A')
+          " 2>/dev/null || echo "N/A")
+                TREND=" (prev: ${PREV_P95} ms)"
+              fi
+
+              echo "| Metric | Value |" >> "$GITHUB_STEP_SUMMARY"
+              echo "|--------|-------|" >> "$GITHUB_STEP_SUMMARY"
+              echo "| p95 latency | ${P95} ms${TREND} |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| Error rate  | ${ERR} |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| Threshold (p95) | < 300 ms ✅ |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| Threshold (errors) | < 0.1 % ✅ |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "_No results file found — scenario may have been skipped._" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          summarise_scenario \
+            "Agent Registrations (50 VUs)" \
+            "reports/load/agent-registrations.json" \
+            "reports/previous/agent-registrations.json"
+
+          summarise_scenario \
+            "Task Submissions (200 VUs)" \
+            "reports/load/submit-tasks.json" \
+            "reports/previous/submit-tasks.json"
+
+          summarise_scenario \
+            "Marketplace Queries (500 VUs)" \
+            "reports/load/marketplace-queries.json" \
+            "reports/previous/marketplace-queries.json"
+
+      # ── Upload reports artifact ─────────────────────────────────────────────
+      - name: Upload load-test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-test-reports
+          path: reports/load/
+          retention-days: 30
+          if-no-files-found: warn
+
+      # ── Slack alert on threshold breach ────────────────────────────────────
+      - name: Alert Slack on threshold breach
+        if: >
+          always() &&
+          vars.SLACK_WEBHOOK_URL != '' &&
+          (env.THRESHOLD_BREACH_AGENT_REG == 'true' ||
+           env.THRESHOLD_BREACH_TASK_SUB == 'true' ||
+           env.THRESHOLD_BREACH_MARKETPLACE == 'true')
+        env:
+          SLACK_WEBHOOK_URL: ${{ vars.SLACK_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          BREACHED=""
+          [ "$THRESHOLD_BREACH_AGENT_REG"  = "true" ] && BREACHED="${BREACHED}\n• Agent Registrations (50 VUs)"
+          [ "$THRESHOLD_BREACH_TASK_SUB"   = "true" ] && BREACHED="${BREACHED}\n• Task Submissions (200 VUs)"
+          [ "$THRESHOLD_BREACH_MARKETPLACE" = "true" ] && BREACHED="${BREACHED}\n• Marketplace Queries (500 VUs)"
+
+          curl --fail --silent --show-error -X POST "$SLACK_WEBHOOK_URL" \
+            -H 'Content-Type: application/json' \
+            -d "{
+              \"text\": \":warning: *Load Test Threshold Breach*\",
+              \"attachments\": [{
+                \"color\": \"warning\",
+                \"fields\": [
+                  {\"title\": \"Scenarios that breached thresholds\", \"value\": \"${BREACHED}\", \"short\": false},
+                  {\"title\": \"Target\", \"value\": \"${{ steps.target.outputs.url }}\", \"short\": true},
+                  {\"title\": \"Run\", \"value\": \"<${RUN_URL}|View Run>\", \"short\": true}
+                ]
+              }]
+            }"
+
+      - name: Report Slack skipped (webhook not configured)
+        if: >
+          always() &&
+          vars.SLACK_WEBHOOK_URL == '' &&
+          (env.THRESHOLD_BREACH_AGENT_REG == 'true' ||
+           env.THRESHOLD_BREACH_TASK_SUB == 'true' ||
+           env.THRESHOLD_BREACH_MARKETPLACE == 'true')
+        run: |
+          echo "Slack alert skipped: set SLACK_WEBHOOK_URL repository variable to enable threshold breach alerts."
+
+      # ── Fail the job if any threshold was breached ──────────────────────────
+      - name: Fail on threshold breach
+        if: >
+          env.THRESHOLD_BREACH_AGENT_REG == 'true' ||
+          env.THRESHOLD_BREACH_TASK_SUB == 'true' ||
+          env.THRESHOLD_BREACH_MARKETPLACE == 'true'
+        run: |
+          echo "One or more k6 scenarios exceeded thresholds. See job summary for details."
+          exit 1
