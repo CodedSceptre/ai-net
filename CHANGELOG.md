@@ -8,8 +8,11 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- MSRV enforcement: `rust-version = "1.77"` added to all `Cargo.toml` files in `smart-contracts/` workspace (#1105)
+- Weekly MSRV CI job (`.github/workflows/rust-msrv.yml`) builds and tests on Rust 1.77 (#1105)
 
 ### Changed
+- `smart-contracts/CONTRIBUTING.md` documents the MSRV policy and bump procedure (#1105)
 
 ### Deprecated
 
@@ -30,15 +33,3 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   views.
 - Stellar payment and Soroban smart-contract packages, with deployment and
   integration documentation.
-
-### Changed
-
-- Established shared release, developer setup, and API documentation.
-
-### Deprecated
-
-### Removed
-
-### Fixed
-
-### Security

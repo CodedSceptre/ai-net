@@ -16,6 +16,7 @@ members = [
     "contracts/reputation",
 ]
 resolver = "2"
+rust-version = "1.77"
 
 [profile.release]
 opt-level = "z"
