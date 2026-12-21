@@ -1,7 +1,8 @@
+import { createHorizonServer } from "./horizonClient";
+import { trackStellarTransaction } from "../api/middleware/shutdownMiddleware";
 import {
   BASE_FEE,
   Asset,
-  Horizon,
   Keypair,
   Memo,
   Operation,
@@ -84,7 +85,7 @@ export class StellarService {
     sequenceManager?: SequenceNumberManager;
   } = {}) {
     const config = getConfig();
-    this.server = options.server ?? new Horizon.Server(config.STELLAR_HORIZON_URL) as unknown as StellarHorizonClient;
+    this.server = options.server ?? createHorizonServer(config.STELLAR_HORIZON_URL) as unknown as StellarHorizonClient;
     this.networkPassphrase = options.networkPassphrase ?? config.STELLAR_NETWORK_PASSPHRASE;
     this.maxSequenceRetries = Math.min(3, Math.max(0, options.maxSequenceRetries ?? 3));
     this.pollIntervalMs = options.pollIntervalMs ?? 1_000;
@@ -119,6 +120,10 @@ export class StellarService {
   }
 
   async submitTransaction(xdr: string): Promise<{ hash: string; success: boolean }> {
+    return trackStellarTransaction(() => this.submitSignedTransaction(xdr));
+  }
+
+  private async submitSignedTransaction(xdr: string): Promise<{ hash: string; success: boolean }> {
     const plan = this.plans.get(xdr);
     let transaction: Transaction;
     try {

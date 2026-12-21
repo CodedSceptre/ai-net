@@ -10,8 +10,6 @@ import type { DAGNode, Task } from '../types/task';
 import {
   QualityScorer,
   recordQualityScore,
-  reputationDeltaForScore,
-  updateAgentReputation,
 } from '../services/qualityScorer';
 import type { QualityScore } from '../services/qualityScorer.types';
 import { createLogger } from '../utils/logger';
@@ -25,6 +23,10 @@ import {
   childSpanContext,
 } from '../services/traceContext';
 import { metricsService } from '../services/metrics';
+import { recordTaskExecution, recordDagExecution } from '../utils/metrics';
+import { resultCache, ResultCache } from '../cache/resultCache';
+import type { AgentResult } from '../cache/resultCache';
+import { ReputationEngine } from '../services/reputationEngine';
 
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -33,7 +35,8 @@ const PRIMARY_ATTEMPTS = 3;
 export type DispatchFn = (
   taskId: string,
   node: DAGNode,
-  context: string
+  context: string,
+  onAgentSelected?: (agentId: string) => void,
 ) => Promise<unknown>;
 
 export type PaymentReleaseFn = (
@@ -55,6 +58,11 @@ export interface CoordinatorOptions {
   qualityScorer?: QualityScorer;
   /** Correlation ID propagated to downstream HTTP requests and used for tracing spans. */
   correlationId?: string;
+  /**
+   * When true the result cache is bypassed for both reads and writes —
+   * equivalent to the client sending `X-Cache-Control: no-cache`.
+   */
+  noCache?: boolean;
 }
 
 class ConcurrencyLimiter {
@@ -112,7 +120,7 @@ function isRetryable(err: unknown): boolean {
 }
 
 function sortByCost(agents: AgentRegistration[]): AgentRegistration[] {
-  return [...agents].sort((a, b) => a.cost - b.cost);
+  return [...agents].sort((a, b) => a.cost - b.cost || (b.reputation ?? 0) - (a.reputation ?? 0));
 }
 
 /**
@@ -134,6 +142,7 @@ export class Coordinator {
   private readonly qualityScorer: QualityScorer;
   private readonly log: pino.Logger;
   private correlationId: string;
+  private readonly noCache: boolean;
 
   constructor(options: CoordinatorOptions = {}) {
     this.bus = options.eventBus ?? eventBus;
@@ -145,6 +154,7 @@ export class Coordinator {
     this.paymentService = options.paymentService ?? { release: async () => 'mock-hash' };
     this.qualityScorer = options.qualityScorer ?? new QualityScorer();
     this.log = options.logger ?? createLogger();
+    this.noCache = options.noCache ?? false;
     // Resolve correlationId: explicit option > AsyncLocalStorage > empty string
     this.correlationId = options.correlationId ?? currentTraceId() ?? '';
   }
@@ -230,6 +240,7 @@ export class Coordinator {
       : null;
 
     updateTaskIfPresent(taskId, { status: 'running' });
+    const dagStartTime = Date.now();
 
     await new Promise<void>(resolve => {
       const finishIfSettled = (): void => {
@@ -246,6 +257,13 @@ export class Coordinator {
           taskId,
           timestamp: now(),
         });
+
+        // Record metrics
+        const durationMs = Math.max(0, Date.now() - dagStartTime);
+        const hasTimeout = dag.some(n => n.error?.toLowerCase().includes('timeout'));
+        const outcome = status === 'completed' ? 'completed' : (hasTimeout ? 'timeout' : 'failed');
+        recordTaskExecution(outcome);
+        recordDagExecution(durationMs);
 
         // Record task failure metric with reason
         if (status === 'failed') {
@@ -376,6 +394,7 @@ export class Coordinator {
     agent?: AgentRegistration,
     parentSpanId?: string,
   ): Promise<unknown> {
+  async dispatchNode(node: DAGNode, context: string, agent?: AgentRegistration): Promise<unknown> {
     const target = agent ?? await this.cheapestAgentFor(node.type);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -457,17 +476,68 @@ export class Coordinator {
       'node execution started'
     );
 
+    let selectedAgentId: string | undefined;
+    let dispatchStartedAt = Date.now();
+    let responseMs: number | undefined;
     try {
       const { agentId, result } = await this.dispatchWithRetry(taskId, node, nodeContext, nodeSpan?.spanId);
+      // ── Result cache lookup ─────────────────────────────��─────────────────
+      let resolvedAgentId: string | undefined;
+      let resolvedResult: unknown | undefined;
+      if (!this.noCache && node.prompt) {
+        const cacheKey = ResultCache.generateKey(node.prompt, [node.type]);
+        const cached = await resultCache.get(cacheKey);
+        if (cached) {
+          this.log.info(
+            { taskId, nodeId: node.nodeId, agentType: node.type, cacheKey },
+            'result cache hit — skipping Venice AI dispatch'
+          );
+          resolvedResult = cached.output;
+          resolvedAgentId = cached.agentType;
+        }
+      }
+
+      let agentId: string | undefined;
+      let result: unknown;
+
+      if (resolvedResult !== undefined) {
+        agentId = resolvedAgentId;
+        result = resolvedResult;
+      } else {
+        ({ agentId, result } = await this.dispatchWithRetry(taskId, node, this.contextFor(node, nodeById)));
+      }
+      const { agentId, result } = await this.dispatchWithRetry(taskId, node, nodeContext, (id) => {
+        selectedAgentId = id;
+        dispatchStartedAt = Date.now();
+      }, nodeSpan?.spanId);
+      responseMs = Date.now() - dispatchStartedAt;
 
       node.status = 'completed';
       node.result = result;
 
-      // Quality score the output and feed it back into reputation. Best-effort:
-      // scoring never fails the node.
+      // Quality scoring is independent of the weighted agent reputation.
       const quality = this.scoreOutput(taskId, node, result, agentId, Date.now() - nodeStartedAt);
       if (quality) {
         node.quality = quality;
+      }
+
+      // ── Result cache write ────────────────────────────────────────────────
+      // Store the result if: cache not bypassed, node has a prompt, and either
+      // no quality score was produced (we default confidence to 1.0) or the
+      // quality score meets the threshold.
+      if (!this.noCache && node.prompt && resolvedResult === undefined) {
+        const confidence = node.quality?.score ?? 1.0;
+        const cacheKey = ResultCache.generateKey(node.prompt, [node.type]);
+        const agentResult: AgentResult = {
+          output: result,
+          confidence,
+          agentType: node.type,
+          producedAt: new Date().toISOString(),
+        };
+        // Fire-and-forget — never block the node completion on a cache write
+        resultCache.set(cacheKey, agentResult).catch((err: unknown) => {
+          this.log.warn({ err, cacheKey }, 'result cache write failed');
+        });
       }
       updateNode(taskId, node.nodeId, { status: 'completed', result, quality: node.quality });
       this.bus.emit(taskId, {
@@ -532,6 +602,19 @@ export class Coordinator {
       });
 
       return 'failed';
+    } finally {
+      if (selectedAgentId) {
+        try {
+          new ReputationEngine().updateReputation(selectedAgentId, {
+            taskId,
+            nodeId: node.nodeId,
+            successful: responseMs !== undefined,
+            responseMs: responseMs ?? Date.now() - dispatchStartedAt,
+          });
+        } catch (err) {
+          this.log.warn({ err, agentId: selectedAgentId, taskId, nodeId: node.nodeId }, 'failed to update agent reputation');
+        }
+      }
     }
   }
 
@@ -544,9 +627,7 @@ export class Coordinator {
   }
 
   /**
-   * Score a completed agent output, persist it with the task execution record,
-   * and feed it back into the agent's reputation. Best-effort: scoring failures
-   * are logged and never fail the node.
+   * Score and persist a completed agent output. Scoring failures are logged.
    */
   private scoreOutput(
     taskId: string,
@@ -577,11 +658,6 @@ export class Coordinator {
           format: quality.format.score,
           needsReview: quality.needsReview,
           responseTimeMs,
-          timestamp: quality.timestamp,
-        });
-        updateAgentReputation(agentId, reputationDeltaForScore(quality.score), {
-          taskId,
-          nodeId: node.nodeId,
           timestamp: quality.timestamp,
         });
       }
@@ -626,14 +702,21 @@ export class Coordinator {
     taskId: string,
     node: DAGNode,
     context: string,
+    onAgentSelected: (agentId: string) => void,
     parentSpanId?: string,
   ): Promise<{ agentId?: string; result: unknown }> {
     if (this.dispatchOverride) {
-      return { result: await this.dispatchOverride(taskId, node, context) };
+      let agentId: string | undefined;
+      const result = await this.dispatchOverride(taskId, node, context, (id) => {
+        agentId = id;
+        onAgentSelected(id);
+      });
+      return { agentId, result };
     }
 
     const agents = await this.agentsFor(node.type);
     const primary = agents[0];
+    onAgentSelected(primary.id);
     let lastError: unknown = new Error(`No agent registered for type: ${node.type}`);
 
     for (let attempt = 1; attempt <= PRIMARY_ATTEMPTS; attempt += 1) {
@@ -651,6 +734,7 @@ export class Coordinator {
 
     const fallback = selectFallbackAgent(agents, primary.id) ?? agents.find(agent => agent.id !== primary.id);
     if (fallback) {
+      onAgentSelected(fallback.id);
       this.log.warn(
         { taskId, nodeId: node.nodeId, primaryId: primary.id, fallbackId: fallback.id, correlationId: this.correlationId },
         'falling back to alternative agent'
@@ -709,7 +793,8 @@ export async function executeDAG(
   task: Task,
   dispatch: DispatchFn,
   releasePayment: PaymentReleaseFn,
-  onProgress?: (percentage: number) => void
+  onProgress?: (percentage: number) => void,
+  noCache = false,
 ): Promise<void> {
   const log = createLogger({ taskId: task.id, requestId: task.requestId });
 
@@ -718,6 +803,7 @@ export async function executeDAG(
     paymentService: { release: releasePayment },
     logger: log,
     correlationId: task.traceId,
+    noCache,
   });
 
   await coordinator.executeDAG(task.id, task.dag, onProgress);
@@ -757,8 +843,9 @@ export function createTaskJobHandler(
     // Reset any failed nodes from a previous attempt so retry executes them
     let hasReset = false;
     for (const node of task.dag) {
-      if (node.status === "failed") {
+      if (node.status === "failed" || node.status === "interrupted") {
         node.status = "pending";
+        delete node.interruptedAt;
         node.error = undefined;
         hasReset = true;
       }
@@ -767,7 +854,8 @@ export function createTaskJobHandler(
       updateTaskIfPresent(task.id, { dag: task.dag });
     }
 
-    await executeDAG(task, dispatch, releasePayment, updateProgress);
+    const noCache = !!(job.payload as { noCache?: boolean })?.noCache;
+    await executeDAG(task, dispatch, releasePayment, updateProgress, noCache);
 
     const refreshedTask = getTask(job.taskId);
     if (refreshedTask?.status === "completed") {

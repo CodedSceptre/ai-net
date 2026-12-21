@@ -1,9 +1,46 @@
+import { PipelineStepIndicator } from "../components/tasks/PipelineStepIndicator";
+import PipelineStepIndicator from '../components/tasks/PipelineStepIndicator';
 import React, { useMemo } from "react";
 import { useTranslation, Trans } from "react-i18next";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
+import React, { useState, useMemo, useEffect } from 'react';
+import { useTranslation, Trans } from 'react-i18next';
+import { useParams } from 'react-router-dom';
+
+import { useTaskMonitor } from '../hooks/useTaskMonitor';
+import { TaskDetailTimeline } from '../components/dashboard/TaskDetailTimeline';
+import { PaymentTimeline } from '../components/dashboard/PaymentTimeline';
+import { Skeleton, SkeletonText } from '../components/common/Skeleton';
+import { AlertCircle, CheckCircle2, Play, RefreshCw, XCircle } from 'lucide-react';
+import { CancelTaskModal } from '../components/tasks/CancelTaskModal';
+import { useCancelTask } from '../hooks/useCancelTask';
+
+const CustomNode: React.FC<{ id: string; data: { label: string; status: string } }> = ({ id, data }) => {
+  const { t } = useTranslation();
+
+  return (
+    <div id={id} className={`dag-node ${data.status} h-full flex flex-col justify-between`}>
+      <Handle type="target" position={Position.Left} style={{ background: 'var(--text-muted)', width: 8, height: 8 }} />
+      <div>
+        <div className="text-[10px] uppercase font-extrabold tracking-wider opacity-60 mb-0.5">
+          {t('page.task.agentNode')}
+        </div>
+        <div className="text-sm font-bold truncate capitalize">{data.label}</div>
+      </div>
+      <div className="node-status text-[9px] font-mono font-bold uppercase tracking-widest mt-2 px-1.5 py-0.5 rounded bg-black/25 inline-block mx-auto">
+        {data.status}
+      </div>
+      <Handle type="source" position={Position.Right} style={{ background: 'var(--text-muted)', width: 8, height: 8 }} />
+    </div>
+  );
+};
 
 import { useTaskMonitor } from "../hooks/useTaskMonitor";
+import { useTaskStream } from "../hooks/useTaskStream";
+import { PipelineStepIndicator } from "../components/tasks/PipelineStepIndicator";
 import { DAGVisualization } from "../components/tasks/DAGVisualization";
+import { PipelineStepIndicator } from "../components/tasks/PipelineStepIndicator";
+import { TaskMilestoneTimeline } from "../components/tasks/TaskMilestoneTimeline";
 import { TaskDetailTimeline } from "../components/dashboard/TaskDetailTimeline";
 import { PaymentTimeline } from "../components/dashboard/PaymentTimeline";
 import { Skeleton, SkeletonText } from "../components/common/Skeleton";
@@ -84,6 +121,30 @@ const TaskDetailPage: React.FC = () => {
   const { task, loading, error, wsStatus, nodes, payments, outputs, refetch } =
     useTaskMonitor(id);
 
+  // Secondary stream hook for live status updates
+  useTaskStream({
+    taskId: id,
+    onNodeUpdate: () => {
+      // live status updates alongside useTaskMonitor
+    },
+  });
+
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [taskStatus, setTaskStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (task?.status) setTaskStatus(task.status);
+  }, [task?.status]);
+
+  const { cancelTask, isCancelling } = useCancelTask({
+    taskId: id || '',
+    currentStatus: taskStatus || task?.status || 'queued',
+    onStatusChange: setTaskStatus,
+  });
+
+  const effectiveStatus = taskStatus ?? task?.status;
+  const canCancel = effectiveStatus === 'pending' || effectiveStatus === 'queued';
+
   // Check if any node is failed
   const failedNode = useMemo(() => {
     return nodes.find((n) => n.status === "failed");
@@ -106,7 +167,7 @@ const TaskDetailPage: React.FC = () => {
             icon: <RefreshCw size={16} />,
           }}
           secondaryAction={{
-            label: "Contact Support",
+            label: t("contactSupport", { defaultValue: "Contact Support" }),
             to: "mailto:support@ai-net.io",
           }}
           variant="card"
@@ -246,10 +307,26 @@ const TaskDetailPage: React.FC = () => {
               {task?.status || "queued"}
             </div>
           </div>
+          {task?.status === "completed" && id && (
+            <Link to={`/tasks/${encodeURIComponent(id)}/receipt`} className="text-sm underline">
+              Payment receipt
+            </Link>
+          )}
           <button
             onClick={refetch}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)] border border-[var(--border-strong)] transition"
           >
+          <button
+            onClick={() => setIsCancelModalOpen(true)}
+            disabled={!canCancel}
+            title={!canCancel ? `Cannot cancel a task with status: ${effectiveStatus}` : 'Cancel this task'}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-rose-950/60 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            data-testid="cancel-task-btn"
+          >
+            <XCircle size={12} />
+            <span>Cancel</span>
+          </button>
+          <button onClick={refetch} className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)] border border-[var(--border-strong)] transition">
             <RefreshCw size={12} />
             <span>{t("page.task.sync")}</span>
           </button>
@@ -266,6 +343,40 @@ const TaskDetailPage: React.FC = () => {
           <span className="text-[10px] text-[var(--text-muted)] ml-auto">
             {t("page.task.dagHint")}
           </span>
+          <h3 className="text-md font-semibold text-[var(--text-primary)]">{t('page.task.dagTitle')}</h3>
+          <span className="text-[10px] text-[var(--text-muted)] ml-auto">{t('page.task.dagHint')}</span>
+        </div>
+        
+        <div 
+          id="dag-preview"
+          className="w-full bg-[var(--surface-glass-subtle)] rounded-xl border border-[var(--panel-border)] overflow-hidden relative"
+          style={{ height: '280px' }}
+        >
+          {flowNodes.length > 0 ? (
+            <ReactFlow
+              nodes={flowNodes}
+              edges={flowEdges}
+              nodeTypes={nodeTypes}
+              onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
+              fitView
+              fitViewOptions={{ padding: 0.2 }}
+              nodesConnectable={false}
+              nodesDraggable={false}
+              zoomOnScroll={false}
+              zoomOnPinch={true}
+              zoomOnDoubleClick={false}
+              panOnDrag={true}
+              preventScrolling={true}
+              attributionPosition="bottom-left"
+            >
+              <Background color="var(--surface-elevated)" gap={16} size={1} />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          ) : (
+            <div className="flex items-center justify-center h-full text-[var(--text-muted)]">
+              {t('page.task.dagEmpty')}
+            </div>
+          )}
         </div>
 
         <DAGVisualization
@@ -274,6 +385,11 @@ const TaskDetailPage: React.FC = () => {
           payments={payments}
           taskId={id}
         />
+      </div>
+
+      {/* Task Milestone Timeline */}
+      <div className="glass-panel">
+        <TaskMilestoneTimeline task={task} nodes={nodes} payments={payments} />
       </div>
 
       {/* Pipeline Step Indicator */}
@@ -295,6 +411,17 @@ const TaskDetailPage: React.FC = () => {
           <PaymentTimeline payments={payments} />
         </div>
       </div>
+
+      <CancelTaskModal
+        isOpen={isCancelModalOpen}
+        taskPrompt={task?.prompt || ''}
+        onConfirm={async (reason) => {
+          await cancelTask(reason);
+          setIsCancelModalOpen(false);
+        }}
+        onClose={() => setIsCancelModalOpen(false)}
+        isCancelling={isCancelling}
+      />
     </div>
   );
 };

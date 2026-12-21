@@ -20,9 +20,30 @@
 //! expiry anyone may call `refund_funds` and the submitter is refunded
 //! automatically — the coordinator auth check is bypassed for expired escrows.
 
+use soroban_sdk::auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation};
+use soroban_sdk::xdr::ToXdr;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, IntoVal,
+    Symbol,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, IntoVal, Map,
+    Symbol, TryFromVal, Val,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env,
+    IntoVal, Symbol, Vec,
 };
+
+fn registry_allows(env: &Env, registry: &Address, caller: &Address, function: &str) -> bool {
+    env.invoke_contract(
+        registry,
+        &Symbol::new(env, "is_authorized"),
+        (
+            caller.clone(),
+            env.current_contract_address(),
+            soroban_sdk::String::from_str(env, function),
+        )
+            .into_val(env),
+    )
+}
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +55,7 @@ pub const ESCROW_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataKey {
+    AuthRegistry,
     /// Per-(task_id, node_id) escrow record.
     Escrow(Symbol, Symbol),
     /// Singleton coordinator address (authorized to release/refund).
@@ -46,6 +68,11 @@ pub enum DataKey {
     PlatformFeeBps,
     /// Cumulative platform fees collected in stroops.
     TotalFeesCollected,
+    SlaCaller,
+    CustodyToken,
+    FundedEscrow(Symbol, Symbol),
+    FundedEscrow(Symbol, Symbol),
+    FeeCollectionPlatform,
 }
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -70,6 +97,49 @@ pub enum Error {
     TreasuryNotConfigured = 7,
     /// Invalid fee basis points (must be <= 10_000).
     InvalidFeeBps = 8,
+    EscrowAlreadyResolved = 9,
+    EscrowMismatch = 10,
+    EscrowNotFunded = 11,
+    MinimumLockPeriodNotMet = 9,
+    AlreadySettled = 9,
+    InvalidFeeCollection = 10,
+//! # Payment Escrow Contract
+//!
+//! Holds user funds locked against task completion.
+//!
+//! ## Emergency Pause
+//!
+//! The multisig_governance contract address is stored in Instance storage at
+//! initialization. Only that address may call `pause()` or `unpause()`.
+//!
+//! When paused:
+//! - `lock()` returns `Error::ContractPaused` — no new funds can be locked.
+//! - `release()` and `refund()` continue to work — existing fund holders are
+//!   never blocked from recovering their funds.
+//!
+//! ## Authorization
+//!
+//! Every on-chain mutation performs strict `require_auth()` per AGENTS.md.
+
+mod errors;
+
+pub use errors::Error;
+
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, Address, Env, Symbol,
+};
+
+// ── Storage Keys ─────────────────────────────────────────────────────────────
+
+#[contracttype]
+#[derive(Clone)]
+pub enum DataKey {
+    /// Singleton: address of the multisig_governance contract.
+    Governance,
+    /// Singleton: emergency pause flag.
+    Paused,
+    /// Per-task escrow record keyed by task_id symbol.
+    Escrow(Symbol),
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -93,10 +163,20 @@ pub struct EscrowRecord {
     pub agent: Address,
     /// Ledger timestamp at which this escrow was locked.
     pub locked_at: u64,
+    /// Ledger sequence at which the escrow was locked.
+    pub lock_ledger: u32,
     /// Ledger timestamp after which this escrow auto-refunds.
     pub expires_at: u64,
     /// Current lifecycle status.
     pub status: EscrowStatus,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FlashLoanAttemptDetected {
+    pub escrow_id: (Symbol, Symbol),
+    pub lock_ledger: u32,
+    pub attempted_release_ledger: u32,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -131,6 +211,93 @@ pub struct PlatformFeeCollectedEvent {
     pub fee_amount: i128,
     pub treasury_address: Address,
     pub ledger: u32,
+/// Status of an escrow record.
+#[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum EscrowStatus {
+    /// Funds are locked and awaiting settlement.
+    Locked,
+    /// Funds have been released to the agent.
+    Released,
+    /// Funds have been refunded to the submitter.
+    Refunded,
+}
+
+/// A single escrow record.
+#[contracttype]
+#[derive(Clone)]
+pub struct EscrowRecord {
+    pub task_id: Symbol,
+    pub submitter: Address,
+    pub agent: Address,
+    pub amount: i128,
+    pub status: EscrowStatus,
+}
+
+// ── Events ────────────────────────────────────────────────────────────────────
+
+#[contracttype]
+#[derive(Clone)]
+pub struct PauseActivatedEvent {
+    pub caller: Address,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct PauseLiftedEvent {
+    pub caller: Address,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct FundsLockedEvent {
+    pub task_id: Symbol,
+    pub submitter: Address,
+    pub agent: Address,
+    pub amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct FundsReleasedEvent {
+    pub task_id: Symbol,
+    pub agent: Address,
+    pub amount: i128,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct FundsRefundedEvent {
+    pub task_id: Symbol,
+    pub submitter: Address,
+    pub amount: i128,
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+fn read_governance(env: &Env) -> Result<Address, Error> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Governance)
+        .ok_or(Error::NotInitialized)
+}
+
+fn require_governance(env: &Env) -> Result<Address, Error> {
+    let gov = read_governance(env)?;
+    gov.require_auth();
+    Ok(gov)
+}
+
+fn require_not_paused(env: &Env) -> Result<(), Error> {
+    let paused: bool = env
+        .storage()
+        .instance()
+        .get(&DataKey::Paused)
+        .unwrap_or(false);
+    if paused {
+        return Err(Error::ContractPaused);
+    }
+    Ok(())
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -146,6 +313,7 @@ impl PaymentEscrowContract {
         if env.storage().instance().has(&DataKey::Coordinator) {
             return Err(Error::AlreadyLocked); // reuse AlreadyLocked as "already initialized"
         }
+        coordinator.require_auth();
         env.storage()
             .instance()
             .set(&DataKey::Coordinator, &coordinator);
@@ -172,25 +340,74 @@ impl PaymentEscrowContract {
         if fee_bps > 10_000 {
             return Err(Error::InvalidFeeBps);
         }
-        env.storage().instance().set(&DataKey::PlatformFeeBps, &fee_bps);
+        env.storage()
+            .instance()
+            .set(&DataKey::PlatformFeeBps, &fee_bps);
         Ok(())
     }
 
     /// Get configured platform fee in basis points.
     pub fn get_platform_fee_bps(env: Env) -> u32 {
-        env.storage().instance().get(&DataKey::PlatformFeeBps).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::PlatformFeeBps)
+            .unwrap_or(0)
     }
 
     /// Get total platform fees collected in stroops.
     pub fn get_total_fees_collected(env: Env) -> i128 {
-        env.storage().instance().get(&DataKey::TotalFeesCollected).unwrap_or(0)
+        env.storage()
+            .instance()
+            .get(&DataKey::TotalFeesCollected)
+            .unwrap_or(0)
+    }
+
+    /// Configure the platform authorization registry for privileged calls.
+    pub fn set_auth_registry(env: Env, registry: Address) -> Result<(), Error> {
+        Self::read_coordinator(&env)?.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::AuthRegistry, &registry);
+        Ok(())
     }
 
     /// Set platform config contract address (coordinator only).
     pub fn set_platform_config(env: Env, platform_config: Address) -> Result<(), Error> {
         let coordinator = Self::read_coordinator(&env)?;
         coordinator.require_auth();
-        env.storage().instance().set(&DataKey::PlatformConfig, &platform_config);
+        env.storage()
+            .instance()
+            .set(&DataKey::PlatformConfig, &platform_config);
+        Ok(())
+    }
+
+    /// Enable token custody for new escrows and authorize the task store.
+    pub fn configure_sla_refunds(
+        env: Env,
+        task_store: Address,
+        token_contract: Address,
+    ) -> Result<(), Error> {
+        Self::read_coordinator(&env)?.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::SlaCaller, &task_store);
+        env.storage()
+            .instance()
+            .set(&DataKey::CustodyToken, &token_contract);
+    /// Enable XLM custody for new escrows after configuring PlatformConfig.
+    pub fn enable_fee_collection(env: Env, platform: Address) -> Result<(), Error> {
+        Self::read_coordinator(&env)?.require_auth();
+        let fee_token: Option<Address> = env.invoke_contract(
+            &platform,
+            &Symbol::new(&env, "get_escrow_fee_token"),
+            (env.current_contract_address(),).into_val(&env),
+        );
+        if fee_token.is_none() {
+            return Err(Error::InvalidFeeCollection);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::FeeCollectionPlatform, &platform);
         Ok(())
     }
 
@@ -202,12 +419,75 @@ impl PaymentEscrowContract {
         env: Env,
         task_id: Symbol,
         node_id: Symbol,
+    /// Initialize the contract.
+    ///
+    /// `governance` is the multisig_governance contract address. Only this
+    /// address may call `pause()` and `unpause()`.
+    pub fn initialize(env: Env, governance: Address) -> Result<(), Error> {
+        if env.storage().instance().has(&DataKey::Governance) {
+            return Err(Error::AlreadyInitialized);
+        }
+        governance.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::Governance, &governance);
+        env.storage().instance().set(&DataKey::Paused, &false);
+        Ok(())
+    }
+
+    /// Pause the contract. Only callable by the multisig_governance address.
+    ///
+    /// Emits `PauseActivated`.
+    pub fn pause(env: Env) -> Result<(), Error> {
+        let caller = require_governance(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &true);
+        env.events().publish(
+            (symbol_short!("escrow"), symbol_short!("paused")),
+            PauseActivatedEvent {
+                caller: caller.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Unpause the contract. Only callable by the multisig_governance address.
+    ///
+    /// Emits `PauseLifted`.
+    pub fn unpause(env: Env) -> Result<(), Error> {
+        let caller = require_governance(&env)?;
+        env.storage().instance().set(&DataKey::Paused, &false);
+        env.events().publish(
+            (symbol_short!("escrow"), symbol_short!("unpaused")),
+            PauseLiftedEvent {
+                caller: caller.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Query the current pause state.
+    pub fn get_pause_state(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
+    }
+
+    /// Lock funds in escrow for a task.
+    ///
+    /// Returns `Error::ContractPaused` when the contract is paused.
+    /// `submitter` must call `require_auth()`.
+    pub fn lock(
+        env: Env,
+        task_id: Symbol,
         submitter: Address,
         agent: Address,
         amount: i128,
     ) -> Result<(), Error> {
         let coordinator = Self::read_coordinator(&env)?;
         coordinator.require_auth();
+        require_not_paused(&env)?;
+        submitter.require_auth();
 
         if amount <= 0 {
             return Err(Error::InvalidAmount);
@@ -224,11 +504,44 @@ impl PaymentEscrowContract {
             submitter,
             agent,
             locked_at: now,
+            lock_ledger: env.ledger().sequence(),
             expires_at: now + ESCROW_TIMEOUT_SECS,
             status: EscrowStatus::Locked,
         };
 
+        if let Some(asset) = env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::CustodyToken)
+        {
+            record.submitter.require_auth();
+            token::Client::new(&env, &asset).transfer(
+                &record.submitter,
+                &env.current_contract_address(),
+                &amount,
+            );
+            env.storage().persistent().set(
+                &DataKey::FundedEscrow(task_id.clone(), node_id.clone()),
+                &asset,
+            );
+        }
         env.storage().persistent().set(&key, &record);
+        if let Some((platform, token)) = Self::funding_config(&env) {
+            let funding_key = DataKey::FundedEscrow(task_id.clone(), node_id.clone());
+            env.storage()
+                .persistent()
+                .set(&funding_key, &(platform, token.clone()));
+            let ttl = env.storage().max_ttl().min(241_920);
+            env.storage()
+                .persistent()
+                .extend_ttl(&funding_key, ttl, ttl);
+            env.storage().persistent().extend_ttl(&key, ttl, ttl);
+            token::Client::new(&env, &token).transfer(
+                &record.submitter,
+                &env.current_contract_address(),
+                &amount,
+            );
+        }
         emit_locked(&env, &task_id, &node_id, amount);
         Ok(())
     }
@@ -242,11 +555,62 @@ impl PaymentEscrowContract {
         node_id: Symbol,
     ) -> Result<EscrowRecord, Error> {
         let coordinator = Self::read_coordinator(&env)?;
-        coordinator.require_auth();
+        Self::authorize_coordinator(&env, &coordinator, "release_funds")?;
 
         let key = DataKey::Escrow(task_id.clone(), node_id.clone());
-        let mut record: EscrowRecord =
-            env.storage().persistent().get(&key).ok_or(Error::NotFound)?;
+        let key = DataKey::Escrow(task_id.clone());
+        if env.storage().persistent().has(&key) {
+            return Err(Error::EscrowAlreadySettled);
+        }
+
+        let record = EscrowRecord {
+            task_id: task_id.clone(),
+            submitter: submitter.clone(),
+            agent: agent.clone(),
+            amount,
+            status: EscrowStatus::Locked,
+        };
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            (symbol_short!("escrow"), symbol_short!("locked")),
+            FundsLockedEvent {
+                task_id,
+                submitter,
+                agent,
+                amount,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Release locked funds to the agent on task completion.
+    ///
+    /// Intentionally NOT gated by `require_not_paused` — existing fund holders
+    /// must be able to settle even during an emergency pause.
+    pub fn release(env: Env, task_id: Symbol, caller: Address) -> Result<(), Error> {
+        caller.require_auth();
+
+        let key = DataKey::Escrow(task_id.clone());
+        let mut record: EscrowRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::NotFound)?;
+
+        if record.status != EscrowStatus::Locked {
+            return Err(Error::EscrowAlreadyResolved);
+        }
+        let asset: Option<Address> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::FundedEscrow(task_id.clone(), node_id.clone()));
+        let mut record = Self::read_escrow(&env, &key)?;
+
+        Self::require_lock_period(&env, &task_id, &node_id, record.lock_ledger)?;
+            return Err(Error::AlreadySettled);
+        }
 
         // Releasing after timeout is not allowed — caller should call
         // refund_funds instead once the escrow has expired.
@@ -255,9 +619,19 @@ impl PaymentEscrowContract {
             return Err(Error::EscrowExpired);
         }
 
+        let funding_key = DataKey::FundedEscrow(task_id.clone(), node_id.clone());
+        if let Some((platform, token)) = env.storage().persistent().get(&funding_key) {
+            record.status = EscrowStatus::Released;
+            env.storage().persistent().set(&key, &record);
+            let fee = Self::settle_funded(&env, &task_id, &node_id, &record, &platform, &token)?;
+            emit_released(&env, &task_id, &node_id, record.amount - fee);
+            return Ok(record);
+        }
+
         let fee_bps = Self::get_platform_fee_bps(env.clone());
         let fee_amount = if fee_bps > 0 {
-            (record.amount * fee_bps as i128) / 10_000
+            record.amount / 10_000 * fee_bps as i128
+                + record.amount % 10_000 * fee_bps as i128 / 10_000
         } else {
             0
         };
@@ -268,6 +642,14 @@ impl PaymentEscrowContract {
                 .instance()
                 .get::<_, Address>(&DataKey::Treasury)
                 .ok_or(Error::TreasuryNotConfigured)?;
+
+            if let Some(asset) = &asset {
+                token::Client::new(&env, asset).transfer(
+                    &env.current_contract_address(),
+                    &treasury,
+                    &fee_amount,
+                );
+            }
 
             let total_fees: i128 = env
                 .storage()
@@ -290,6 +672,13 @@ impl PaymentEscrowContract {
             );
         }
 
+        if let Some(asset) = &asset {
+            token::Client::new(&env, asset).transfer(
+                &env.current_contract_address(),
+                &record.agent,
+                &(record.amount - fee_amount),
+            );
+        }
         record.status = EscrowStatus::Released;
         emit_released(&env, &task_id, &node_id, record.amount - fee_amount);
         env.storage().persistent().set(&key, &record);
@@ -298,16 +687,80 @@ impl PaymentEscrowContract {
 
     /// Refund the locked funds back to the submitter.
     ///
-    /// The coordinator may call this at any time. After the timeout,
+    /// The coordinator may call this once two ledgers have passed. After the timeout,
     /// *anyone* may call this (auto-refund path).
-    pub fn refund_funds(
+    pub fn refund_funds(env: Env, task_id: Symbol, node_id: Symbol) -> Result<EscrowRecord, Error> {
+        let record = Self::get_escrow(env.clone(), task_id.clone(), node_id.clone())?;
+        if env.ledger().timestamp() < record.expires_at {
+            Self::read_coordinator(&env)?.require_auth();
+        }
+        Self::settle_refund(&env, task_id, node_id, record)
+    }
+
+    /// Refund a funded escrow when the authorized task store enforces an SLA.
+    pub fn refund(
         env: Env,
         task_id: Symbol,
         node_id: Symbol,
-    ) -> Result<EscrowRecord, Error> {
+        submitter: Address,
+        agent: Address,
+    ) -> Result<(), Error> {
+        let task_store: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::SlaCaller)
+            .ok_or(Error::Unauthorized)?;
+        task_store.require_auth();
+        let record = Self::get_escrow(env.clone(), task_id.clone(), node_id.clone())?;
+        if record.submitter != submitter || record.agent != agent {
+            return Err(Error::EscrowMismatch);
         let key = DataKey::Escrow(task_id.clone(), node_id.clone());
-        let mut record: EscrowRecord =
-            env.storage().persistent().get(&key).ok_or(Error::NotFound)?;
+            .ok_or(Error::EscrowNotFound)?;
+
+        if record.status != EscrowStatus::Locked {
+            return Err(Error::EscrowAlreadySettled);
+        }
+
+        // Only governance or the submitter may release.
+        let governance = read_governance(&env)?;
+        if caller != record.submitter && caller != governance {
+            return Err(Error::Unauthorized);
+        }
+
+        record.status = EscrowStatus::Released;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            (symbol_short!("escrow"), symbol_short!("released")),
+            FundsReleasedEvent {
+                task_id,
+                agent: record.agent,
+                amount: record.amount,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Refund locked funds to the submitter.
+    ///
+    /// Intentionally NOT gated by `require_not_paused` — existing fund holders
+    /// must be able to recover funds even during an emergency pause.
+    pub fn refund(env: Env, task_id: Symbol, caller: Address) -> Result<(), Error> {
+        caller.require_auth();
+
+        let key = DataKey::Escrow(task_id.clone());
+        let mut record: EscrowRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::NotFound)?;
+        let key = DataKey::Escrow(task_id.clone(), node_id.clone());
+        let mut record = Self::read_escrow(&env, &key)?;
+
+        if record.status != EscrowStatus::Locked {
+            return Err(Error::AlreadySettled);
+        }
 
         let now = env.ledger().timestamp();
         let is_expired = now >= record.expires_at;
@@ -315,33 +768,220 @@ impl PaymentEscrowContract {
         if !is_expired {
             // Before timeout: only the coordinator may refund.
             let coordinator = Self::read_coordinator(&env)?;
-            coordinator.require_auth();
+            Self::authorize_coordinator(&env, &coordinator, "refund_funds")?;
         }
-        // After timeout: no auth required — anyone can trigger auto-refund.
+        if !env
+            .storage()
+            .persistent()
+            .has(&DataKey::FundedEscrow(task_id.clone(), node_id.clone()))
+        {
+            return Err(Error::EscrowNotFunded);
+        }
+        Self::settle_refund(&env, task_id, node_id, record)?;
+        Ok(())
+    }
+
+    fn settle_refund(
+        env: &Env,
+        task_id: Symbol,
+        node_id: Symbol,
+        mut record: EscrowRecord,
+    ) -> Result<EscrowRecord, Error> {
+        match record.status {
+            EscrowStatus::Released => return Err(Error::EscrowAlreadyResolved),
+            EscrowStatus::Refunded => return Ok(record),
+            EscrowStatus::Locked => {}
+        }
+        Self::require_lock_period(&env, &task_id, &node_id, record.lock_ledger)?;
 
         record.status = EscrowStatus::Refunded;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Escrow(task_id.clone(), node_id.clone()), &record);
+        if let Some(asset) = env
+            .storage()
+            .persistent()
+            .get::<_, Address>(&DataKey::FundedEscrow(task_id.clone(), node_id.clone()))
+        {
+            token::Client::new(env, &asset).transfer(
         env.storage().persistent().set(&key, &record);
+        let funding_key = DataKey::FundedEscrow(task_id.clone(), node_id.clone());
+        if let Some((_, token)) = env
+            .storage()
+            .persistent()
+            .get::<_, (Address, Address)>(&funding_key)
+        {
+            token::Client::new(&env, &token).transfer(
+                &env.current_contract_address(),
+                &record.submitter,
+                &record.amount,
+            );
+        }
+        emit_refunded(env, &task_id, &node_id, record.amount);
         emit_refunded(&env, &task_id, &node_id, record.amount);
         Ok(record)
     }
 
     /// Read the current escrow record without mutating it.
-    pub fn get_escrow(
-        env: Env,
-        task_id: Symbol,
-        node_id: Symbol,
-    ) -> Result<EscrowRecord, Error> {
+    pub fn get_escrow(env: Env, task_id: Symbol, node_id: Symbol) -> Result<EscrowRecord, Error> {
         let key = DataKey::Escrow(task_id, node_id);
-        env.storage().persistent().get(&key).ok_or(Error::NotFound)
+        Self::read_escrow(&env, &key)
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
+
+    fn authorize_coordinator(env: &Env, caller: &Address, function: &str) -> Result<(), Error> {
+        if let Some(registry) = env
+            .storage()
+            .instance()
+            .get::<_, Address>(&DataKey::AuthRegistry)
+        {
+            if !registry_allows(env, &registry, caller, function) {
+                return Err(Error::Unauthorized);
+            }
+        }
+        caller.require_auth();
+    fn read_escrow(env: &Env, key: &DataKey) -> Result<EscrowRecord, Error> {
+        // Existing records predate this field. Their original sequence is
+        // unavailable, so treat them as historical escrows.
+        let mut fields: Map<Symbol, Val> =
+            env.storage().persistent().get(key).ok_or(Error::NotFound)?;
+        let lock_ledger = Symbol::new(env, "lock_ledger");
+        if !fields.contains_key(lock_ledger.clone()) {
+            fields.set(lock_ledger, 0_u32.into_val(env));
+        }
+        let value: Val = fields.into_val(env);
+        EscrowRecord::try_from_val(env, &value).map_err(|_| Error::NotFound)
+    }
+
+    fn require_lock_period(
+        env: &Env,
+        task_id: &Symbol,
+        node_id: &Symbol,
+        lock_ledger: u32,
+    ) -> Result<(), Error> {
+        let attempted_release_ledger = env.ledger().sequence();
+        if attempted_release_ledger.saturating_sub(lock_ledger) < 2 {
+            // Failed invocations only expose this event in diagnostic traces.
+            env.events().publish(
+                (
+                    symbol_short!("escrow"),
+                    Symbol::new(env, "flash_loan_attempt_detected"),
+                ),
+                FlashLoanAttemptDetected {
+                    escrow_id: (task_id.clone(), node_id.clone()),
+                    lock_ledger,
+                    attempted_release_ledger,
+                },
+            );
+            return Err(Error::MinimumLockPeriodNotMet);
+        }
+        Ok(())
+    fn funding_config(env: &Env) -> Option<(Address, Address)> {
+        let platform: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::FeeCollectionPlatform)?;
+        let token: Address = env.invoke_contract::<Option<Address>>(
+            &platform,
+            &Symbol::new(env, "get_escrow_fee_token"),
+            (env.current_contract_address(),).into_val(env),
+        )?;
+        Some((platform, token))
+    }
+
+    fn settle_funded(
+        env: &Env,
+        task_id: &Symbol,
+        node_id: &Symbol,
+        record: &EscrowRecord,
+        platform: &Address,
+        token: &Address,
+    ) -> Result<i128, Error> {
+        let escrow = env.current_contract_address();
+        let bps: u32 =
+            env.invoke_contract(platform, &Symbol::new(env, "get_fee_bps"), Vec::new(env));
+        if bps > 500 {
+            return Err(Error::InvalidFeeCollection);
+        }
+        let bps = i128::from(bps);
+        let expected = record.amount / 10_000 * bps + record.amount % 10_000 * bps / 10_000;
+        if expected > 0 {
+            let treasury = env
+                .invoke_contract::<Option<Address>>(
+                    platform,
+                    &Symbol::new(env, "get_treasury"),
+                    Vec::new(env),
+                )
+                .ok_or(Error::TreasuryNotConfigured)?;
+            env.authorize_as_current_contract(soroban_sdk::vec![
+                env,
+                InvokerContractAuthEntry::Contract(SubContractInvocation {
+                    context: ContractContext {
+                        contract: token.clone(),
+                        fn_name: symbol_short!("transfer"),
+                        args: (&escrow, treasury, expected).into_val(env),
+                    },
+                    sub_invocations: Vec::new(env),
+                }),
+            ]);
+        }
+        let settlement_id = (task_id.clone(), node_id.clone()).to_xdr(env);
+        let fee: i128 = env.invoke_contract(
+            platform,
+            &Symbol::new(env, "collect_fee"),
+            (settlement_id, record.amount).into_val(env),
+        );
+        if fee != expected {
+            return Err(Error::InvalidFeeCollection);
+        }
+        token::Client::new(env, token).transfer(&escrow, &record.agent, &(record.amount - fee));
+        let total = Self::get_total_fees_collected(env.clone())
+            .checked_add(fee)
+            .ok_or(Error::InvalidAmount)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalFeesCollected, &total);
+        Ok(fee)
+    }
 
     fn read_coordinator(env: &Env) -> Result<Address, Error> {
         env.storage()
             .instance()
             .get(&DataKey::Coordinator)
             .ok_or(Error::NotInitialized)
+            .ok_or(Error::EscrowNotFound)?;
+
+        if record.status != EscrowStatus::Locked {
+            return Err(Error::EscrowAlreadySettled);
+        }
+
+        // Only governance or the submitter may refund.
+        let governance = read_governance(&env)?;
+        if caller != record.submitter && caller != governance {
+            return Err(Error::Unauthorized);
+        }
+
+        record.status = EscrowStatus::Refunded;
+        env.storage().persistent().set(&key, &record);
+
+        env.events().publish(
+            (symbol_short!("escrow"), symbol_short!("refunded")),
+            FundsRefundedEvent {
+                task_id,
+                submitter: record.submitter,
+                amount: record.amount,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Get an escrow record by task_id.
+    pub fn get_escrow(env: Env, task_id: Symbol) -> Option<EscrowRecord> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Escrow(task_id))
     }
 }
 
@@ -349,3 +989,204 @@ impl PaymentEscrowContract {
 
 #[cfg(test)]
 mod test;
+mod test {
+    use super::*;
+    use soroban_sdk::{
+        testutils::{Address as _, Events},
+        symbol_short, Env, Symbol,
+    };
+
+    struct Fixture {
+        env: Env,
+        client: PaymentEscrowContractClient<'static>,
+        governance: Address,
+        submitter: Address,
+        agent: Address,
+        task_id: Symbol,
+    }
+
+    fn fixture() -> Fixture {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(PaymentEscrowContract, ());
+        let client = PaymentEscrowContractClient::new(&env, &contract_id);
+
+        let governance = Address::generate(&env);
+        let submitter = Address::generate(&env);
+        let agent = Address::generate(&env);
+        let task_id = Symbol::new(&env, "task_001");
+
+        client.initialize(&governance);
+
+        Fixture {
+            env,
+            client,
+            governance,
+            submitter,
+            agent,
+            task_id,
+        }
+    }
+
+    // ── Pause / Unpause ───────────────────────────────────────────────────────
+
+    #[test]
+    fn pause_sets_paused_flag() {
+        let f = fixture();
+        assert!(!f.client.get_pause_state());
+        f.client.pause();
+        assert!(f.client.get_pause_state());
+    }
+
+    #[test]
+    fn unpause_clears_paused_flag() {
+        let f = fixture();
+        f.client.pause();
+        f.client.unpause();
+        assert!(!f.client.get_pause_state());
+    }
+
+    #[test]
+    fn pause_emits_pause_activated_event() {
+        let f = fixture();
+        f.client.pause();
+        let events = f.env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events.get(0).unwrap().1,
+            (symbol_short!("escrow"), symbol_short!("paused")).into_val(&f.env)
+        );
+    }
+
+    #[test]
+    fn unpause_emits_pause_lifted_event() {
+        let f = fixture();
+        f.client.pause();
+        // Clear events from pause call
+        let _ = f.env.events().all();
+        f.client.unpause();
+        let events = f.env.events().all();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events.get(0).unwrap().1,
+            (symbol_short!("escrow"), symbol_short!("unpaused")).into_val(&f.env)
+        );
+    }
+
+    // ── Lock blocked when paused ──────────────────────────────────────────────
+
+    #[test]
+    fn lock_while_paused_returns_contract_paused() {
+        let f = fixture();
+        f.client.pause();
+        let result = f.client.try_lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        assert_eq!(result, Err(Ok(Error::ContractPaused)));
+    }
+
+    #[test]
+    fn lock_after_unpause_succeeds() {
+        let f = fixture();
+        f.client.pause();
+        f.client.unpause();
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        let record = f.client.get_escrow(&f.task_id).unwrap();
+        assert_eq!(record.status, EscrowStatus::Locked);
+    }
+
+    // ── Release / Refund succeed during pause ─────────────────────────────────
+
+    #[test]
+    fn release_while_paused_succeeds() {
+        let f = fixture();
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        f.client.pause();
+        // release should succeed even during pause
+        f.client.release(&f.task_id, &f.submitter);
+        let record = f.client.get_escrow(&f.task_id).unwrap();
+        assert_eq!(record.status, EscrowStatus::Released);
+    }
+
+    #[test]
+    fn refund_while_paused_succeeds() {
+        let f = fixture();
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        f.client.pause();
+        // refund should succeed even during pause
+        f.client.refund(&f.task_id, &f.submitter);
+        let record = f.client.get_escrow(&f.task_id).unwrap();
+        assert_eq!(record.status, EscrowStatus::Refunded);
+    }
+
+    // ── Authorization ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn get_pause_state_returns_false_after_init() {
+        let f = fixture();
+        assert!(!f.client.get_pause_state());
+    }
+
+    #[test]
+    fn get_pause_state_returns_true_after_pause() {
+        let f = fixture();
+        f.client.pause();
+        assert!(f.client.get_pause_state());
+    }
+
+    #[test]
+    fn get_pause_state_returns_false_after_unpause() {
+        let f = fixture();
+        f.client.pause();
+        f.client.unpause();
+        assert!(!f.client.get_pause_state());
+    }
+
+    // ── Lock normal flow ──────────────────────────────────────────────────────
+
+    #[test]
+    fn lock_stores_escrow_record() {
+        let f = fixture();
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &5_000_000i128);
+        let record = f.client.get_escrow(&f.task_id).unwrap();
+        assert_eq!(record.amount, 5_000_000i128);
+        assert_eq!(record.status, EscrowStatus::Locked);
+        assert_eq!(record.submitter, f.submitter);
+        assert_eq!(record.agent, f.agent);
+    }
+
+    #[test]
+    fn double_lock_same_task_is_rejected() {
+        let f = fixture();
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        let result = f.client.try_lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        assert_eq!(result, Err(Ok(Error::EscrowAlreadySettled)));
+    }
+
+    #[test]
+    fn zero_amount_lock_is_rejected() {
+        let f = fixture();
+        let result = f.client.try_lock(&f.task_id, &f.submitter, &f.agent, &0i128);
+        assert_eq!(result, Err(Ok(Error::InvalidAmount)));
+    }
+
+    // ── Full pause cycle ──────────────────────────────────────────────────────
+
+    #[test]
+    fn full_pause_cycle_lock_blocked_then_allowed() {
+        let f = fixture();
+
+        // 1. Pause
+        f.client.pause();
+
+        // 2. Lock is blocked
+        let result = f.client.try_lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        assert_eq!(result, Err(Ok(Error::ContractPaused)));
+
+        // 3. Unpause
+        f.client.unpause();
+
+        // 4. Lock succeeds
+        f.client.lock(&f.task_id, &f.submitter, &f.agent, &1_000_000i128);
+        let record = f.client.get_escrow(&f.task_id).unwrap();
+        assert_eq!(record.status, EscrowStatus::Locked);
+    }
+}

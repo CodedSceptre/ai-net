@@ -17,7 +17,7 @@ export interface AgentRecord {
   stellarPublicKey: string;
   reputationScore: number;
   lastSeenAt: string;
-  status: 'online' | 'offline';
+  status: 'online' | 'offline' | 'deregistered';
   bondAmountXLM?: number;
   tasksCompleted?: number;
   tasksFailed?: number;
@@ -245,9 +245,10 @@ export function currentAgentPool(): SqlitePool | null {
   return _agentPool && !_agentPool.closed ? _agentPool : null;
 }
 
-export function closeAgentDb(): void {
-  void _agentPool?.close();
+export async function closeAgentDb(): Promise<void> {
+  const closing = _agentPool?.close();
   _agentPool = null;
+  await closing;
 }
 
 export interface AgentDb {
@@ -275,15 +276,13 @@ export interface AgentDb {
   markStaleAgents(staleThresholdSeconds?: number): number;
   deleteOfflineAgents(offlineThresholdHours?: number): number;
   /**
-   * Full-text search over agent id and capability slugs using the FTS5 index.
-   * Results are ranked by relevance (FTS5 bm25) then reputation score (DESC).
-   * Returns a cursor-paginated page; limit is capped at 50.
-   *
-   * Returns an empty page when the FTS table is unavailable (e.g. in older
-   * in-memory test databases created without the migration).
+   * Returns agents whose status is 'offline' and whose lastSeenAt is older
+   * than `thresholdMs` milliseconds ago.  Used by HeartbeatMonitor to find
+   * candidates for on-chain deregistration.
    */
-  searchFts(options: AgentSearchOptions): AgentSearchResult;
-
+  findStaleOfflineAgents(thresholdMs: number): AgentRecord[];
+  /** Transition a single agent to 'deregistered' status. */
+  markDeregistered(agentId: string): void;
   // Optional on-chain event handlers used by registry/sync.ts. Not every
   // AgentDb implementation mirrors contract state, so call sites use `?.`.
   remove?(id: string): void;
@@ -569,94 +568,36 @@ export function createAgentDb(db: Database.Database): AgentDb {
       return result.changes;
     },
 
-    searchFts(options: AgentSearchOptions): AgentSearchResult {
-      const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
-      const sanitized = sanitizeFtsQuery(options.q);
-
-      // If the query reduces to nothing (all special chars) return an empty page.
-      if (!sanitized) {
-        return { items: [] };
-      }
-
-      // Gracefully degrade when the FTS table does not exist (e.g. old test DBs).
-      const ftsExists = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='agents_fts'")
-        .get();
-      if (!ftsExists) {
-        return { items: [] };
-      }
-
-      // Decode cursor: keyset is { rank: number, reputationScore: number, id: string }
-      let cursorCondition = "";
-      const cursorParams: unknown[] = [];
-      if (options.cursor) {
-        const payload = decodeCursor(options.cursor) as any;
-        if (
-          payload &&
-          typeof payload.rank === "number" &&
-          typeof payload.reputationScore === "number" &&
-          typeof payload.id === "string"
-        ) {
-          // rank is bm25 (negative — lower = better). After cursor means worse rank
-          // or same rank with lower reputation, or same both with lexicographically later id.
-          cursorCondition = `
-            AND (
-              fts.rank > ?
-              OR (fts.rank = ? AND a.reputationScore < ?)
-              OR (fts.rank = ? AND a.reputationScore = ? AND a.id > ?)
-            )
-          `;
-          cursorParams.push(
-            payload.rank,
-            payload.rank, payload.reputationScore,
-            payload.rank, payload.reputationScore, payload.id,
-          );
-        }
-      }
-
-      const sql = `
-        SELECT
-          a.*,
-          fts.rank
-        FROM agents_fts fts
-        JOIN agents a ON a.id = fts.agent_id
-        WHERE agents_fts MATCH ?
-          ${cursorCondition}
-        ORDER BY fts.rank ASC, a.reputationScore DESC, a.id ASC
-        LIMIT ?
-      `;
-
-      const rows = db.prepare(sql).all(sanitized, ...cursorParams, limit + 1) as any[];
-
-      const hasMore = rows.length > limit;
-      const pageRows = hasMore ? rows.slice(0, limit) : rows;
-
-      const items: AgentRecord[] = pageRows.map((row) => ({
-        id: row.id,
+    findStaleOfflineAgents(thresholdMs: number): AgentRecord[] {
+      const thresholdSeconds = Math.floor(thresholdMs / 1000);
+      const rows = db.prepare(`
+        SELECT * FROM agents
+        WHERE status = 'offline'
+          AND (
+            (last_seen_at > 0 AND last_seen_at < ?)
+            OR datetime(lastSeenAt) < datetime('now', '-' || ? || ' seconds')
+          )
+      `).all(
+        Math.floor(Date.now() / 1000) - thresholdSeconds,
+        thresholdSeconds,
+      ) as any[];
+      return rows.map((row) => ({
+        ...row,
         capabilities: JSON.parse(row.capabilities),
-        pricingXLM: Number(row.pricingXLM),
-        endpoint: row.endpoint,
-        stellarPublicKey: row.stellarPublicKey,
+        status: row.status ?? 'offline',
         reputationScore: Number(row.reputationScore ?? 2.5),
-        lastSeenAt: row.lastSeenAt,
-        status: (row.status ?? "offline") as "online" | "offline",
         bondAmountXLM: Number(row.bondAmountXLM ?? 0),
         tasksCompleted: Number(row.tasksCompleted ?? 0),
         tasksFailed: Number(row.tasksFailed ?? 0),
         lastActiveAt: row.lastActiveAt ?? row.lastSeenAt,
         bannedAt: row.bannedAt ?? null,
       }));
+    },
 
-      const result: AgentSearchResult = { items };
-      if (hasMore) {
-        const last = pageRows[pageRows.length - 1];
-        result.nextCursor = encodeCursor({
-          rank: last.rank,
-          reputationScore: last.reputationScore,
-          id: last.id,
-        } as any);
-      }
-      return result;
+    markDeregistered(agentId: string): void {
+      db.prepare(`
+        UPDATE agents SET status = 'deregistered' WHERE id = ?
+      `).run(agentId);
     },
 
     upsertError(error: {

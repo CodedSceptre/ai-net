@@ -1,6 +1,7 @@
+import { createHorizonServer } from "../../services/horizonClient";
 import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
-import { Horizon, Keypair } from "@stellar/stellar-sdk";
+import { Keypair } from "@stellar/stellar-sdk";
 import { getAgentDb, createAgentDb, AgentDb } from "../../db/agents";
 import { heartbeatRateLimitMiddleware } from "../middleware/rateLimit";
 import { NotFoundError, ValidationError, UnauthorizedError, AppError } from "../../errors";
@@ -55,7 +56,7 @@ const TaskResultSchema = z
 const DEFAULT_HEALTH_TIMEOUT_MS = 3_000;
 const QUALITY_SCORE_VERSION = "1.0";
 const HORIZON_URL = process.env.STELLAR_HORIZON_URL || "https://horizon-testnet.stellar.org";
-const horizon = new Horizon.Server(HORIZON_URL);
+const horizon = createHorizonServer(HORIZON_URL);
 
 export function createAgentsRouter(options: AgentsRouterOptions = {}): Router {
   const router = Router();
@@ -266,6 +267,10 @@ export function createAgentsRouter(options: AgentsRouterOptions = {}): Router {
         return next(agentNotFound(req.params.id));
       }
 
+      if (agent.stellarPublicKey !== req.wallet) {
+        return next(new UnauthorizedError("Wallet JWT must match the agent owner"));
+      }
+
       const { outcome, qualityScore, latencyMs } = parse.data;
       const delta = computeReputationDelta({
         outcome,
@@ -412,7 +417,7 @@ export function createAgentsRouter(options: AgentsRouterOptions = {}): Router {
   // GET /api/agents/:id/health
     /**
      * @openapi
-     * /api/agents/{id}/reputation/history:
+     * /api/agents/{id}/reputation-history:
      *   get:
      *     summary: Get an agent's reputation history for the last 30 days
      *     tags: [Agents]
@@ -429,7 +434,7 @@ export function createAgentsRouter(options: AgentsRouterOptions = {}): Router {
      *       404:
      *         description: Agent not found
      */
-    router.get("/:id/reputation/history", (req: Request, res: Response, next: NextFunction): void => {
+    router.get(["/:id/reputation-history", "/:id/reputation/history"], (req: Request, res: Response, next: NextFunction): void => {
       try {
         const db = getDb();
         if (!db.findById(req.params.id)) {
@@ -641,9 +646,17 @@ export function createAgentsRouter(options: AgentsRouterOptions = {}): Router {
       // Await invalidation so the updated lastSeenAt is visible on the next GET
       await invalidateAgentsCache().catch(() => {/* best-effort */});
 
+      const lastSeenAt = updated?.lastSeenAt ?? new Date().toISOString();
+      const intervalMs = Number(process.env.HEARTBEAT_INTERVAL_MS ?? 30_000);
+      const nextExpectedAt = new Date(Date.parse(lastSeenAt) + intervalMs).toISOString();
+
       res.status(200).json({
         status: "ok",
+        agentId: req.params.id,
+        lastSeenAt,
+        nextExpectedAt,
         lastSeenAt: updated?.lastSeenAt ?? new Date().toISOString(),
+        nextExpectedAt: new Date(Date.now() + 60_000).toISOString(),
       });
     } catch (error) {
       next(error);

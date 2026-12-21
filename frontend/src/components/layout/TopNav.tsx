@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useWallet } from '../../context/WalletContext'
 import { useWalletBalance } from '../../hooks/useWalletBalance'
@@ -10,8 +10,12 @@ import { NAV_ITEMS } from './navigation'
 import type { SupportedLanguage } from '../../i18n/options'
 import type { WsConnectionState } from '../../hooks/useAgentStatusSocket'
 import './TopNav.css'
+import { useOnboarding } from '../../context/OnboardingContext'
 import useTheme from '../../hooks/useTheme'
 import { Sun, Moon, Wallet } from 'lucide-react'
+import LanguageSwitcher from './LanguageSwitcher'
+import { ThemeToggle } from './ThemeToggle'
+import { Wallet } from 'lucide-react'
 
 // ── WS status indicator ────────────────────────────────────────────────────
 
@@ -56,6 +60,8 @@ const WsStatusIndicator: React.FC<WsStatusIndicatorProps> = ({ state }) => {
     </span>
   )
 }
+import { Sun, Moon, Monitor } from 'lucide-react'
+import { GlobalSearch } from './GlobalSearch'
 
 interface TopNavProps {
   onMenuClick: () => void
@@ -96,6 +102,9 @@ const TopNav: React.FC<TopNavProps> = ({
   const { showToast } = useToast()
   const { t, i18n } = useTranslation()
   const location = useLocation()
+  const navigate = useNavigate()
+  const onboarding = useOnboarding()
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const { setMode, effectiveTheme } = useTheme()
   const [isConnecting, setIsConnecting] = useState(false)
 
@@ -178,19 +187,28 @@ const TopNav: React.FC<TopNavProps> = ({
         {wsConnectionState !== undefined && (
           <WsStatusIndicator state={wsConnectionState} />
         )}
+        <GlobalSearch />
         <NotificationBell />
+        {onboarding && connected && (
+          <div className="tour-settings">
+            <button type="button" aria-expanded={settingsOpen} aria-controls={settingsOpen ? "tour-settings-menu" : undefined} onClick={() => setSettingsOpen(!settingsOpen)}>
+              Settings
+            </button>
+            {settingsOpen && (
+              <div id="tour-settings-menu" className="tour-settings-menu">
+                <button type="button" onClick={() => {
+                  setSettingsOpen(false)
+                  onboarding.startTour()
+                  navigate('/dashboard')
+                }}>Restart Tour</button>
+              </div>
+            )}
+          </div>
+        )}
 
-        <button
-          className="theme-toggle"
-          onClick={() => setMode(effectiveTheme === 'dark' ? 'light' : 'dark')}
-          type="button"
-          role="switch"
-          aria-label={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-          aria-checked={effectiveTheme === 'dark'}
-          title={`Switch to ${effectiveTheme === 'dark' ? 'light' : 'dark'} theme`}
-        >
-          {effectiveTheme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
-        </button>
+        <ThemeToggle />
+
+        <LanguageSwitcher />
 
         <div
           className="language-switcher"

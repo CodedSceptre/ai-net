@@ -36,15 +36,44 @@
   gap: 0.5rem;
 }
 
+.activityFeed {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
 .recentTasks {
   display: flex;
   flex-direction: column;
   gap: 1rem;
 }
 
+
 .heading {
   font-size: 1.125rem;
   font-weight: 600;
   color: var(--surface-canvas);
   margin: 0;
+}
+
+.agentPerformance {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agentPerformance li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0;
+}
+
+.agentPerformance strong {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+.quickLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
 }
