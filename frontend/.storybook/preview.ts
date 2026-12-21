@@ -1,43 +1,33 @@
-import type { Preview } from '@storybook/react';
-import '../src/styles/tokens.css';
-import '../src/styles/global.css';
+import type { Preview } from '@storybook/react'
+import { withThemeByClassName } from '@storybook/addon-themes'
 
 const preview: Preview = {
   parameters: {
+    layout: 'centered',
     controls: {
+      expanded: true,
       matchers: {
         color: /(background|color)$/i,
         date: /Date$/i,
       },
     },
     backgrounds: {
-      disable: true,
-    },
-  },
-  globalTypes: {
-    theme: {
-      description: 'Global theme for components',
-      defaultValue: 'dark',
-      toolbar: {
-        title: 'Theme',
-        icon: 'circlehollow',
-        items: [
-          { value: 'dark', title: 'Dark', icon: 'moon' },
-          { value: 'light', title: 'Light', icon: 'sun' },
-        ],
-        dynamicTitle: true,
-      },
+      default: 'dark',
+      values: [
+        { name: 'dark', value: '#0A0E14' },
+        { name: 'light', value: '#F8FAFC' },
+      ],
     },
   },
   decorators: [
-    (Story, context) => {
-      const theme = context.globals.theme ?? 'dark';
-      document.documentElement.className = theme === 'light' ? 'theme-light' : 'theme-dark';
-      document.body.style.background = 'var(--surface-canvas)';
-      document.body.style.color = 'var(--text-primary)';
-      return Story();
-    },
+    withThemeByClassName({
+      themes: {
+        light: 'theme-light',
+        dark: 'dark',
+      },
+      defaultTheme: 'dark',
+    }),
   ],
-};
+}
 
-export default preview;
+export default preview
