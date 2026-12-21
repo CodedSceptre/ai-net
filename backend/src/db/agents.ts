@@ -45,6 +45,41 @@ export interface AgentCursorOptions {
   status?: string;
 }
 
+export interface AgentSearchOptions {
+  /** Free-text search query matched against agent id, capabilities. */
+  q: string;
+  /** Opaque cursor from a previous page's nextCursor field. */
+  cursor?: string;
+  /** Max items per page (1–50, default 20). */
+  limit?: number;
+}
+
+export interface AgentSearchResult {
+  items: AgentRecord[];
+  nextCursor?: string;
+}
+
+/**
+ * Sanitise a user-supplied string for safe use as an FTS5 query.
+ *
+ * FTS5 treats `"`, `*`, `(`, `)`, `-`, `^`, and `OR`/`AND`/`NOT` as special.
+ * We strip all non-alphanumeric / non-space characters, collapse whitespace,
+ * and append `*` to each token so partial prefixes match (e.g. "code" matches
+ * "code_review"). An empty result after stripping is returned as-is so the
+ * caller can decide what to do.
+ */
+export function sanitizeFtsQuery(raw: string): string {
+  // Remove characters that have special meaning in FTS5
+  const stripped = raw.replace(/[^\w\s]/g, " ").trim();
+  if (!stripped) return "";
+  // Build a prefix-match query: each token becomes token*
+  return stripped
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => `"${token}"*`)
+    .join(" ");
+}
+
 export interface AgentRegistrationDraft {
   draftId: string;
   agentId: string;
@@ -239,6 +274,16 @@ export interface AgentDb {
   listBannedAgentIds(): string[];
   markStaleAgents(staleThresholdSeconds?: number): number;
   deleteOfflineAgents(offlineThresholdHours?: number): number;
+  /**
+   * Full-text search over agent id and capability slugs using the FTS5 index.
+   * Results are ranked by relevance (FTS5 bm25) then reputation score (DESC).
+   * Returns a cursor-paginated page; limit is capped at 50.
+   *
+   * Returns an empty page when the FTS table is unavailable (e.g. in older
+   * in-memory test databases created without the migration).
+   */
+  searchFts(options: AgentSearchOptions): AgentSearchResult;
+
   // Optional on-chain event handlers used by registry/sync.ts. Not every
   // AgentDb implementation mirrors contract state, so call sites use `?.`.
   remove?(id: string): void;
@@ -522,6 +567,96 @@ export function createAgentDb(db: Database.Database): AgentDb {
           AND datetime(lastSeenAt, '+' || ? || ' hours') < datetime('now')
       `).run(offlineThresholdHours);
       return result.changes;
+    },
+
+    searchFts(options: AgentSearchOptions): AgentSearchResult {
+      const limit = Math.min(Math.max(options.limit ?? 20, 1), 50);
+      const sanitized = sanitizeFtsQuery(options.q);
+
+      // If the query reduces to nothing (all special chars) return an empty page.
+      if (!sanitized) {
+        return { items: [] };
+      }
+
+      // Gracefully degrade when the FTS table does not exist (e.g. old test DBs).
+      const ftsExists = db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='agents_fts'")
+        .get();
+      if (!ftsExists) {
+        return { items: [] };
+      }
+
+      // Decode cursor: keyset is { rank: number, reputationScore: number, id: string }
+      let cursorCondition = "";
+      const cursorParams: unknown[] = [];
+      if (options.cursor) {
+        const payload = decodeCursor(options.cursor) as any;
+        if (
+          payload &&
+          typeof payload.rank === "number" &&
+          typeof payload.reputationScore === "number" &&
+          typeof payload.id === "string"
+        ) {
+          // rank is bm25 (negative — lower = better). After cursor means worse rank
+          // or same rank with lower reputation, or same both with lexicographically later id.
+          cursorCondition = `
+            AND (
+              fts.rank > ?
+              OR (fts.rank = ? AND a.reputationScore < ?)
+              OR (fts.rank = ? AND a.reputationScore = ? AND a.id > ?)
+            )
+          `;
+          cursorParams.push(
+            payload.rank,
+            payload.rank, payload.reputationScore,
+            payload.rank, payload.reputationScore, payload.id,
+          );
+        }
+      }
+
+      const sql = `
+        SELECT
+          a.*,
+          fts.rank
+        FROM agents_fts fts
+        JOIN agents a ON a.id = fts.agent_id
+        WHERE agents_fts MATCH ?
+          ${cursorCondition}
+        ORDER BY fts.rank ASC, a.reputationScore DESC, a.id ASC
+        LIMIT ?
+      `;
+
+      const rows = db.prepare(sql).all(sanitized, ...cursorParams, limit + 1) as any[];
+
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+      const items: AgentRecord[] = pageRows.map((row) => ({
+        id: row.id,
+        capabilities: JSON.parse(row.capabilities),
+        pricingXLM: Number(row.pricingXLM),
+        endpoint: row.endpoint,
+        stellarPublicKey: row.stellarPublicKey,
+        reputationScore: Number(row.reputationScore ?? 2.5),
+        lastSeenAt: row.lastSeenAt,
+        status: (row.status ?? "offline") as "online" | "offline",
+        bondAmountXLM: Number(row.bondAmountXLM ?? 0),
+        tasksCompleted: Number(row.tasksCompleted ?? 0),
+        tasksFailed: Number(row.tasksFailed ?? 0),
+        lastActiveAt: row.lastActiveAt ?? row.lastSeenAt,
+        bannedAt: row.bannedAt ?? null,
+      }));
+
+      const result: AgentSearchResult = { items };
+      if (hasMore) {
+        const last = pageRows[pageRows.length - 1];
+        result.nextCursor = encodeCursor({
+          rank: last.rank,
+          reputationScore: last.reputationScore,
+          id: last.id,
+        } as any);
+      }
+      return result;
     },
 
     upsertError(error: {

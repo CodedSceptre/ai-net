@@ -35,6 +35,7 @@ import { attachAgentStatusStream } from "./routes/agentStatusStream";
 import type { DAGNode } from "../types/task";
 import type { AgentRegistry } from "../types/agent";
 import { agentsRouter } from "./routes/agents";
+import { createAgentSearchRouter } from "./routes/agentSearch";
 import { createAgentDb, getAgentDb } from "../db/agents";
 import { excludeBannedAgents } from "../services/adminPlatform";
 import { createAgentOnboardingRouter, type AgentOnboardingOptions } from "./routes/agentOnboarding";
@@ -217,6 +218,7 @@ export function createApp(opts: AppOptions = {}): {
   app.post("/api/agents/register", registerRateLimitMiddleware);
   app.post("/api/agents/onboarding/start", registerRateLimitMiddleware);
   app.use("/api/agents/onboarding", createAgentOnboardingRouter(opts.agentOnboarding));
+  app.use("/api/agents/search", createAgentSearchRouter());
   app.use("/api/agents", agentsRouter);
 
   // ── Task routes ────────────────────────────────────────────────────────────
