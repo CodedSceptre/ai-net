@@ -17,15 +17,13 @@ export interface DataTableColumn<T> {
   minWidth?: string;
 }
 
-// ─── Issue #16 Props API ──────────────────────────────────────────────────────
-
 export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   /** Primary data prop (Issue #16 API) */
   data?: T[];
   /** Legacy prop — aliased to `data`; prefer `data` for new code */
   rows?: T[];
-  /** Show a loading skeleton overlay when true */
+  /** Show loading skeleton rows when true */
   loading?: boolean;
   /** Message shown in the empty state when data is empty */
   emptyMessage?: string;
@@ -38,7 +36,6 @@ export interface DataTableProps<T> {
   /** Called when the user changes sort (server-side mode) */
   onSortChange?: (key: string, direction: SortDirection) => void;
 
-  // ─── Original props (kept for back-compat) ───────────────────────────────
   getRowKey?: (row: T) => string | number;
   emptyState?: React.ReactNode;
   className?: string;
@@ -175,7 +172,7 @@ export function DataTable<T>({
     if (pageSizeProp !== undefined) setPageSize(pageSizeProp);
   }, [pageSizeProp]);
 
-  // Reset to first page when data changes
+  // Reset to first page when the dataset changes
   useEffect(() => {
     setCurrentPage(1);
   }, [allRows.length]);
@@ -284,7 +281,7 @@ export function DataTable<T>({
     }
   };
 
-  // ── Empty / Loading states ──────────────────────────────────────────────────
+  // ── Empty state ──────────────────────────────────────────────────────────────
   if (!loading && allRows.length === 0) {
     return (
       <div className={styles.emptyWrap}>
@@ -296,6 +293,11 @@ export function DataTable<T>({
       </div>
     );
   }
+
+  const skeletonRowCount = loading
+    ? Math.min(pageSize, 5)
+    : 0;
+  const selectionOffset = onRowSelect ? 1 : 0;
 
   // ── Render ──────────────────────────────────────────────────────────────────
   return (
@@ -316,10 +318,15 @@ export function DataTable<T>({
           updateScrollState();
         }}
       >
-        <table className={`${styles.table} ${mobileView === 'cards' ? styles.mobileCards : ''}`} data-mobile-view={mobileView}>
+        <table
+          className={`${styles.table} ${mobileView === 'cards' ? styles.mobileCards : ''}`}
+          data-mobile-view={mobileView}
+        >
           <thead className={stickyHeader ? styles.stickyHeader : ''}>
             <tr>
-              {onRowSelect && <th className={styles.selectionCell} aria-label="Row selection" />}
+              {onRowSelect && (
+                <th className={styles.selectionCell} aria-label="Row selection" />
+              )}
               {columns.map((column) => (
                 <th
                   key={column.key}
@@ -329,7 +336,11 @@ export function DataTable<T>({
                     column.priority === 'hidden-mobile' ? styles.hiddenMobileColumn : '',
                   ].filter(Boolean).join(' ')}
                   data-priority={column.priority ?? 'secondary'}
-                  style={{ width: column.width, minWidth: column.minWidth, resize: 'horizontal' }}
+                  style={{
+                    width: column.width,
+                    minWidth: column.minWidth,
+                    resize: 'horizontal',
+                  }}
                   aria-sort={
                     column.sortable
                       ? sortKey === column.key
@@ -362,81 +373,91 @@ export function DataTable<T>({
             </tr>
           </thead>
           <tbody>
-            {visibleRows.map((row, rowIndex) => {
             {loading
-              ? Array.from({ length: Math.min(pageSize, 5) }, (_, i) => (
-                  <SkeletonRow key={i} colCount={columns.length + Number(Boolean(onRowSelect))} />
+              ? Array.from({ length: skeletonRowCount }, (_, i) => (
+                  <SkeletonRow
+                    key={`skeleton-${i}`}
+                    colCount={columns.length + selectionOffset}
+                  />
                 ))
               : visibleRows.map((row, rowIndex) => {
-              const rowKey = resolveRowKey(row, startIndex + rowIndex);
-              const isSelected = selectedRowKeys.includes(rowKey);
-              const classes = [styles.row, rowClassName ? rowClassName(row) : ''];
-              if (isSelected) classes.push(styles.selectedRow);
+                  const rowKey = resolveRowKey(row, startIndex + rowIndex);
+                  const isSelected = selectedRowKeys.includes(rowKey);
+                  const classes = [styles.row, rowClassName ? rowClassName(row) : ''];
+                  if (isSelected) classes.push(styles.selectedRow);
 
-              return (
-                <tr
-                  key={rowKey}
-                  ref={(element) => { rowRefs.current[rowIndex] = element; }}
-                  data-testid={getRowTestId ? getRowTestId(row) : `agent-row-${String(rowKey)}`}
-                  className={classes.join(' ')}
-                  onClick={() => onRowClick?.(row)}
-                  onFocus={() => setActiveRowIndex(rowIndex)}
-                  onKeyDown={(event) => handleRowKeyDown(event, rowIndex, row)}
-                  tabIndex={rowIndex === activeRowIndex ? 0 : -1}
-                  aria-selected={onRowSelect ? isSelected : undefined}
-                >
-                  {onRowSelect && (
-                    <td className={styles.selectionCell}>
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => onRowSelect(row)}
-                        onClick={(event) => event.stopPropagation()}
-                        aria-label={`Select row ${String(rowKey)}`}
-                      />
-                    </td>
-                  )}
-                  {columns.map((column) => (
-                    <td
-                      key={`${String(rowKey)}-${column.key}`}
-                      className={[
-                        column.className ?? '',
-                        column.priority === 'primary' ? styles.primaryColumn : '',
-                        column.priority === 'hidden-mobile' ? styles.hiddenMobileColumn : '',
-                      ].filter(Boolean).join(' ')}
-                      data-label={column.header}
-                      data-priority={column.priority ?? 'secondary'}
-                      title={typeof getCellValue(row, column.key) === 'string' ? String(getCellValue(row, column.key)) : undefined}
+                  return (
+                    <tr
+                      key={rowKey}
+                      ref={(element) => { rowRefs.current[rowIndex] = element; }}
+                      data-testid={getRowTestId ? getRowTestId(row) : `agent-row-${String(rowKey)}`}
+                      className={classes.join(' ')}
+                      onClick={() => onRowClick?.(row)}
+                      onFocus={() => setActiveRowIndex(rowIndex)}
+                      onKeyDown={(event) => handleRowKeyDown(event, rowIndex, row)}
+                      tabIndex={rowIndex === activeRowIndex ? 0 : -1}
+                      aria-selected={onRowSelect ? isSelected : undefined}
                     >
-                      {column.render ? column.render(row) : getCellValue(row, column.key) ?? '—'}
-                    </td>
-                  ))}
-                </tr>
-              );
-            })}
-            {loading && Array.from({ length: 5 }, (_, index) => (
-              <SkeletonRow key={index} colCount={columns.length + Number(Boolean(onRowSelect))} />
-            ))}
+                      {onRowSelect && (
+                        <td className={styles.selectionCell}>
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => onRowSelect(row)}
+                            onClick={(event) => event.stopPropagation()}
+                            aria-label={`Select row ${String(rowKey)}`}
+                          />
+                        </td>
+                      )}
+                      {columns.map((column) => (
+                        <td
+                          key={`${String(rowKey)}-${column.key}`}
+                          className={[
+                            column.className ?? '',
+                            column.priority === 'primary' ? styles.primaryColumn : '',
+                            column.priority === 'hidden-mobile' ? styles.hiddenMobileColumn : '',
+                          ].filter(Boolean).join(' ')}
+                          data-label={column.header}
+                          data-priority={column.priority ?? 'secondary'}
+                          title={
+                            typeof getCellValue(row, column.key) === 'string'
+                              ? String(getCellValue(row, column.key))
+                              : undefined
+                          }
+                        >
+                          {column.render
+                            ? column.render(row)
+                            : getCellValue(row, column.key) ?? '—'}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
           </tbody>
         </table>
       </div>
+
       {virtualization && itemCount > 0 && (
         <div className={styles.virtualizationMeta}>
           Showing {Math.max(0, endIndex - startIndex)} of {itemCount} rows
         </div>
       )}
-      {isPaginated && totalRows > 0 && (
-        <div className={styles.pagination}>
+
       {isPaginated && totalRows > 0 && !loading && (
         <div className={styles.pagination} aria-label="Table pagination">
           <div className={styles.paginationLeft}>
             {pageSizeOptions.length > 1 && (
               <label>
                 Rows per page
-                <select value={pageSize} onChange={event => handlePageSizeChange(Number(event.target.value))}>
-                  {pageSizeOptions.map(size => <option value={size} key={size}>{size}</option>)}
-                <select value={pageSize} onChange={(event) => handlePageSizeChange(Number(event.target.value))}>
-                  {pageSizeOptions.map(size => <option key={size} value={size}>{size}</option>)}
+                <select
+                  value={pageSize}
+                  onChange={(event) => handlePageSizeChange(Number(event.target.value))}
+                >
+                  {pageSizeOptions.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}
@@ -466,7 +487,7 @@ export function DataTable<T>({
               ‹
             </button>
 
-            {/* Page number buttons — show up to 5 pages around current */}
+            {/* Page number buttons — show a window around the current page */}
             {Array.from({ length: totalPages }, (_, i) => i + 1)
               .filter(
                 (p) =>

@@ -42,6 +42,21 @@ function dailyHistory(history: ReputationHistory[], today: number) {
   })
 }
 
+/**
+ * Calls an optional service function. Component tests stub the api module with
+ * only a subset of its exports, so a missing function must degrade to a
+ * rejected promise instead of throwing synchronously inside an effect.
+ */
+function callService<T>(
+  fn: ((id: string) => Promise<T>) | undefined,
+  agentId: string,
+): Promise<T> {
+  if (typeof fn !== 'function') {
+    return Promise.reject(new Error('Reputation service unavailable'))
+  }
+  return fn(agentId)
+}
+
 export function useAgentReputation(agentId: string, { includeSummary = true } = {}) {
   const [summary, setSummary] = useState<{ agentId: string; data: AgentReputation | null }>()
   const [result, setResult] = useState<{
@@ -57,12 +72,12 @@ export function useAgentReputation(agentId: string, { includeSummary = true } = 
     if (!agentId) return
     let active = true
     if (includeSummary) {
-      getAgentReputation(agentId).then(
+      callService(getAgentReputation, agentId).then(
         (data) => { if (active) setSummary({ agentId, data }) },
         () => { if (active) setSummary({ agentId, data: null }) },
       )
     }
-    getAgentReputationHistory(agentId).then(
+    callService(getAgentReputationHistory, agentId).then(
       (history) => {
         if (active) setResult({ agentId, fetchKey, history, error: null, receivedAt: Date.now() })
       },

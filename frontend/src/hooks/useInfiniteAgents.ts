@@ -16,7 +16,7 @@ export interface UseInfiniteAgentsResult {
 
 export function useInfiniteAgents(): UseInfiniteAgentsResult {
   const [agents, setAgents] = useState<AgentRecord[]>([]);
-  const [page, setPage] = useState(1);
+  const [, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [isError, setIsError] = useState(false);

@@ -87,7 +87,6 @@ export function normalizeAgent(raw: unknown): AgentRecord {
       (typeof r.txHash === 'string' && r.txHash) ||
       undefined,
   }
-
 }
 
 /** Distinct capabilities present across the dataset, sorted alphabetically. */
@@ -128,13 +127,12 @@ export function filterAndSortAgents(
     if (filters.priceMin != null && agent.price < filters.priceMin) continue
     if (filters.priceMax != null && agent.price > filters.priceMax) continue
 
+    if (filters.repMin != null && agent.reputation < filters.repMin) continue
+    if (filters.repMax != null && agent.reputation > filters.repMax) continue
+
+    if (filters.availableOnly && agent.status !== 'active') continue
+
     if (filters.status !== 'all' && agent.status !== filters.status) continue
-    if (filters.repMin != null && agent.reputation < filters.repMin) return false
-    if (filters.repMax != null && agent.reputation > filters.repMax) return false
-
-    if (filters.availableOnly && agent.status !== 'active') return false
-
-    if (filters.status !== 'all' && agent.status !== filters.status) return false
 
     if (query) {
       const fields: WeightedField[] = [

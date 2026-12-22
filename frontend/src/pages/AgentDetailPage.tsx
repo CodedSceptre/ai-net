@@ -1,8 +1,3 @@
-import ReputationHistoryChart from '../components/agents/ReputationHistoryChart'
-import ScoreBreakdownChart from '../components/agents/ScoreBreakdownChart'
-import { useAgentReputation } from '../hooks/useAgentReputation'
-import { ReputationChart } from "../components/agents/ReputationChart";
-import { ReputationChart } from '../components/agents/ReputationChart';
 /**
  * AgentDetailPage
  *
@@ -19,6 +14,9 @@ import { ReputationChart } from '../components/agents/ReputationChart';
  * Issue #14 — Agent Registry Browser / Agent Detail Page
  */
 
+import ReputationHistoryChart from '../components/agents/ReputationHistoryChart'
+import ScoreBreakdownChart from '../components/agents/ScoreBreakdownChart'
+import { useAgentReputation } from '../hooks/useAgentReputation'
 import React, { useCallback } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'

@@ -10,7 +10,7 @@ import { useToast } from '../hooks/useToast';
 import { CopyButton } from '../components/common/CopyButton';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { WalletQRCode } from '../components/wallet/WalletQRCode';
-import { Skeleton, SkeletonText } from '../components/common/Skeleton';
+import { SkeletonText } from '../components/common/Skeleton';
 import styles from './ProfilePage.module.css';
 
 // ── helpers ──────────────────────────────────────────────────────────────────
