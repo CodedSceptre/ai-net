@@ -9,6 +9,8 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Local Kubernetes dev overlay (`infra/k8s/dev/`) with `make dev-up` / `make dev-down` targets for single-replica, low-resource cluster development against mocked dependencies (local Redis, testnet RPC defaults). Closes #696.
+
 ### Changed
 
 ### Deprecated
