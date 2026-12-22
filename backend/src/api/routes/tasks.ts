@@ -11,6 +11,7 @@ import { createTask, getTask } from "../../coordinator/taskStore";
 import { createLogger } from "../../utils/logger";
 import { validate } from "../middleware/validate";
 import { rateLimitMiddleware } from "../middleware/rateLimit";
+import { walletDailyQuotaMiddleware } from "../middleware/walletQuota";
 import { ValidationError, NotFoundError, AppError, RateLimitError, ForbiddenError, ConflictError } from "../../errors";
 import { idempotencyMiddleware } from "../middleware/idempotency";
 import { getConfig } from "../../config";
@@ -19,10 +20,7 @@ import { getOrGenerateReceiptJson, getOrGenerateReceiptPdf } from "../../service
 import { getGlobalJobQueue, type JobQueue, type JobPriority } from "../../queue";
 
 // ── Validation config ────────────────────────────────────────────────────────
-// Read at module load time so the value is stable for the lifetime of the
-// process. Tests that need a different value should set process.env before
-// importing (or use jest.resetModules() + re-require).
-const DAILY_TASK_LIMIT = Number(process.env.DAILY_TASK_LIMIT_PER_WALLET ?? 100);
+// DAILY_TASK_LIMIT_PER_WALLET is now enforced by walletDailyQuotaMiddleware.
 
 // ── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -143,7 +141,7 @@ export function createTasksRouter(
    *               $ref: '#/components/schemas/InternalServerError'
    */
   // POST /api/tasks — idempotent, rate-limited, then Zod-validated
-  tasksRouter.post("/", idempotencyMiddleware, rateLimitMiddleware, validate(createTaskSchema), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  tasksRouter.post("/", idempotencyMiddleware, rateLimitMiddleware, walletDailyQuotaMiddleware, validate(createTaskSchema), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const { prompt, priority } = req.body as z.infer<typeof createTaskSchema>;
       // Body first, then the header (both spellings accepted), then "anonymous".
@@ -152,21 +150,8 @@ export function createTasksRouter(
         (req.headers["walletpublickey"] as string | undefined) ??
         "anonymous";
 
-      // ── Per-wallet daily quota ───────────────────────────────────────────────
-      const dailyTaskLimit = getConfig().DAILY_TASK_LIMIT_PER_WALLET;
-      if (dailyTaskLimit > 0 && walletPublicKey !== "anonymous") {
-        const db = createTaskDb(getTaskDb());
-        const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        const { total } = db.list(walletPublicKey, 1, 1, { createdAfter: since });
-        if (total >= dailyTaskLimit) {
-          const correlationId = res.locals.correlationId as string | undefined;
-          throw new RateLimitError(
-            `Daily task limit reached (max ${dailyTaskLimit} per 24 hours)`,
-            { code: "DAILY_LIMIT_EXCEEDED", limit: dailyTaskLimit, window: "24h" },
-            correlationId,
-          );
-        }
-      }
+      // Per-wallet daily quota is enforced by walletDailyQuotaMiddleware
+      // earlier in the chain; nothing to check inline here.
 
       const taskId = `task_${nanoid(12)}`;
       const dag = decompose(taskId, prompt);
