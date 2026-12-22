@@ -20,7 +20,8 @@ dev-up:
 	if [ "$$provider" = kind ]; then \
 		kind load docker-image ai-net-backend:dev ai-net-frontend:dev --name "$$cluster"; \
 	else \
-		minikube -p "$$cluster" image load ai-net-backend:dev ai-net-frontend:dev; \
+		minikube -p "$$cluster" image load ai-net-backend:dev; \
+		minikube -p "$$cluster" image load ai-net-frontend:dev; \
 	fi; \
 	kubectl --context "$$context" apply -k $(DEV_OVERLAY); \
 	if [ "$(DEV_MOCK_RPC)" = true ]; then \
