@@ -1,28 +1,33 @@
 /**
- * Sentry integration shim for ai-net.
+ * Sentry integration for ai-net (issue #951).
  *
  * Uses @sentry/react when VITE_SENTRY_DSN is configured; falls back to a
  * no-op implementation so the app works without the package installed.
  *
  * To enable real Sentry reporting:
  *   1. Add @sentry/react to frontend/package.json dependencies
- *   2. Set VITE_SENTRY_DSN in your .env file
+ *   2. Set VITE_SENTRY_DSN in your .env file (see .env.example)
  *   3. Optionally set VITE_SENTRY_TRACES_SAMPLE_RATE (default: 0.1)
+ *
+ * Error boundaries, window.onerror and unhandled promise rejections are all
+ * funnelled through captureException() here.
  */
 
-export interface SentryScope {
-  extras?: Record<string, unknown>;
+export interface SentryContext {
+  componentStack?: string;
+  label?: string;
+  extra?: Record<string, unknown>;
 }
 
 /** Thin subset of the Sentry API surface used by ai-net. */
 export interface SentryAdapter {
-  captureException(error: Error, context?: { extra?: Record<string, unknown> }): string;
+  captureException(error: unknown, context?: SentryContext): string;
   lastEventId(): string | undefined;
 }
 
 /** No-op adapter used when Sentry is not configured. */
 class NoOpSentry implements SentryAdapter {
-  captureException(error: Error, context?: { extra?: Record<string, unknown> }): string {
+  captureException(error: unknown, context?: SentryContext): string {
     if (import.meta.env.DEV) {
       console.error('[Sentry no-op] captureException:', error, context);
     }
@@ -44,8 +49,14 @@ class RealSentry implements SentryAdapter {
     this.sdk = sdk;
   }
 
-  captureException(error: Error, context?: { extra?: Record<string, unknown> }): string {
-    this.sdk.captureException(error, context ? { extra: context.extra } : undefined);
+  captureException(error: unknown, context?: SentryContext): string {
+    this.sdk.captureException(error, {
+      extra: {
+        ...(context?.extra ?? {}),
+        ...(context?.label ? { boundaryLabel: context.label } : {}),
+        ...(context?.componentStack ? { componentStack: context.componentStack } : {}),
+      },
+    });
     return this.sdk.lastEventId() ?? `sentry-${Date.now().toString(36)}`;
   }
 
@@ -55,12 +66,13 @@ class RealSentry implements SentryAdapter {
 }
 
 let _adapter: SentryAdapter | null = null;
+let _globalHandlersInstalled = false;
 
 /**
  * Initialise the Sentry adapter at app startup.
  *
- * Call once in main.tsx before the first render.  Safe to call multiple times
- * — subsequent calls are no-ops.
+ * Call once in main.tsx before the first render. Safe to call multiple times —
+ * subsequent calls are no-ops.
  */
 export async function initSentry(): Promise<void> {
   if (_adapter) return;
@@ -72,8 +84,14 @@ export async function initSentry(): Promise<void> {
   }
 
   try {
-    // Dynamic import keeps @sentry/react out of the critical path when absent.
-    const Sentry = await import('@sentry/react');
+    // Non-literal specifier: keeps the bundler from resolving @sentry/react at
+    // build time when the optional dependency is not installed.
+    const moduleName = '@sentry/react';
+    const Sentry = (await import(/* @vite-ignore */ moduleName)) as {
+      init: (options: Record<string, unknown>) => void;
+      captureException: (error: unknown, hint?: unknown) => void;
+      lastEventId: () => string | undefined;
+    };
     const tracesSampleRate = Number(
       (import.meta.env.VITE_SENTRY_TRACES_SAMPLE_RATE as string | undefined) ?? '0.1',
     );
@@ -89,6 +107,33 @@ export async function initSentry(): Promise<void> {
   }
 }
 
+/**
+ * Forward window.onerror and unhandled promise rejections to Sentry.
+ *
+ * Called once from main.tsx right after initSentry(); installing twice is a
+ * no-op so StrictMode double-invocations stay safe.
+ */
+export function installGlobalErrorHandlers(target: Window = window): void {
+  if (_globalHandlersInstalled) return;
+  _globalHandlersInstalled = true;
+
+  target.addEventListener('error', (event: ErrorEvent) => {
+    const error =
+      event.error instanceof Error ? event.error : new Error(event.message || 'window.onerror');
+    captureException(error, {
+      label: 'window.onerror',
+      extra: { filename: event.filename, lineno: event.lineno, colno: event.colno },
+    });
+  });
+
+  target.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
+    const reason = event.reason;
+    const error =
+      reason instanceof Error ? reason : new Error(`Unhandled rejection: ${String(reason)}`);
+    captureException(error, { label: 'unhandledrejection' });
+  });
+}
+
 /** Returns the active Sentry adapter (always defined after initSentry()). */
 export function getSentry(): SentryAdapter {
   if (!_adapter) {
@@ -102,9 +147,7 @@ export function getSentry(): SentryAdapter {
  * Capture an exception and return the Sentry event ID (or a local fallback).
  * Safe to call before initSentry().
  */
-export function captureException(
-  error: Error,
-  extra?: Record<string, unknown>,
-): string {
-  return getSentry().captureException(error, extra ? { extra } : undefined);
+export function captureException(error: unknown, context?: SentryContext): string {
+  const normalized = error instanceof Error ? error : new Error(String(error));
+  return getSentry().captureException(normalized, context);
 }

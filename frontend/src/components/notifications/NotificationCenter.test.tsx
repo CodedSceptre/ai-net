@@ -202,7 +202,7 @@ describe('NotificationCenter Component', () => {
 
     const groupIds = screen
       .getAllByTestId(/^notification-group-(payment|task|system)$/)
-      .map(group => group.getAttribute('data-testid'));
+      .map((group: HTMLElement) => group.getAttribute('data-testid'));
     expect(groupIds).toEqual([
       'notification-group-payment',
       'notification-group-task',

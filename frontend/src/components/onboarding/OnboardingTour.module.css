@@ -1,10 +1,50 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: rgb(2 6 23 / 55%);
+  cursor: default;
+}
+
 .tooltip {
+  position: relative;
   background: var(--surface-canvas);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   padding: 1rem;
   width: min(320px, calc(100vw - 2rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tooltipTitle {
+  font-size: 1rem;
+}
+
+.tooltipBody {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.tooltipTarget {
+  margin: 0;
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
 .controls {
@@ -15,4 +55,6 @@
 
 .controls span {
   margin-inline-end: auto;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }

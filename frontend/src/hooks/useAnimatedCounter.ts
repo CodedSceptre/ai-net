@@ -1,7 +1,9 @@
 // src/hooks/useAnimatedCounter.ts
-import { useSpring, useMotionValueEvent } from "framer-motion";
-import { useEffect, useState } from "react";
-import { useReducedMotion, useSpring, useMotionValueEvent } from 'framer-motion';
+import {
+  useReducedMotion,
+  useSpring,
+  useMotionValueEvent,
+} from 'framer-motion';
 import { useEffect, useState } from 'react';
 
 export interface UseAnimatedCounterOptions {
@@ -9,15 +11,15 @@ export interface UseAnimatedCounterOptions {
   stiffness?: number;
   /** Spring damping (default 18) */
   damping?: number;
-  /** Number of decimal places to round to (default 0) */
   /** Decimal precision to preserve while animating (default 0). */
   decimals?: number;
 }
 
 /**
- * Animates a numeric value using a framer-motion spring, returning a
- * plain React state number so it can be safely rendered as text.
- * Starts from the previous value on updates, avoiding layout shift.
+ * Animates a numeric value using a framer-motion spring, returning a plain
+ * React state number so it can be safely rendered as text. Starts from the
+ * previous value on updates, avoiding layout shift, and respects the
+ * prefers-reduced-motion media query.
  */
 export function useAnimatedCounter(
   target: number,
@@ -33,12 +35,6 @@ export function useAnimatedCounter(
     if (!prefersReducedMotion) spring.set(target);
   }, [target, spring, prefersReducedMotion]);
 
-  useMotionValueEvent(spring, "change", (v) => {
-    if (decimals > 0) {
-      setDisplay(Number(v.toFixed(decimals)));
-    } else {
-      setDisplay(Math.round(v));
-    }
   useMotionValueEvent(spring, 'change', (v) => {
     const precision = 10 ** decimals;
     setDisplay(Math.round(v * precision) / precision);
