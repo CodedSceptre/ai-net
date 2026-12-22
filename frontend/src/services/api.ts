@@ -30,83 +30,83 @@ async function request<T>(path: string, init?: RequestInit, quiet = false): Prom
   const baseDelay = 1000;
   const maxRetries = 3;
   let retryCount = 0;
-  
+
   const fullUrl = `${BASE_URL}${path}`;
 
   if (!quiet) progressStart();
   try {
-  while (true) {
-    let response: Response;
-    try {
-      const headers = {
-        'Content-Type': 'application/json',
-        ...getAuthHeader(),
-        ...(init?.headers || {}),
-      };
-      
-      response = await fetch(fullUrl, {
-        ...init,
-        headers,
-      });
-    } catch (err: unknown) {
-      if (!quiet) progressError();
-      throw err;
-    }
-
-    if (!quiet && response.status === 503 && retryCount < maxRetries) {
-      const waitTime = baseDelay * Math.pow(2, retryCount);
-      retryCount++;
-      notifyToast('Service is temporarily unavailable. Retrying...', 'warning', 4000);
-      await new Promise(resolve => setTimeout(resolve, waitTime));
-      continue;
-    }
-
-    if (response.status === 401) {
-      notifyToast('Your wallet session expired. Please reconnect.', 'warning', 5000);
-      window.dispatchEvent(new CustomEvent('wallet_disconnected'));
-    }
-
-    if (!response.ok) {
-      let message = `HTTP error! status: ${response.status}`;
+    while (true) {
+      let response: Response;
       try {
-        const errorData = await response.json();
-        message = errorData.error || errorData.message || message;
-      } catch {
-        try {
-          const errorText = await response.text();
-          message = errorText || message;
-        } catch {}
+        const headers = {
+          'Content-Type': 'application/json',
+          ...getAuthHeader(),
+          ...(init?.headers || {}),
+        };
+
+        response = await fetch(fullUrl, {
+          ...init,
+          headers,
+        });
+      } catch (err: unknown) {
+        if (!quiet) progressError();
+        throw err;
       }
-      if (!quiet) progressError();
-      throw new ApiError(response.status, message, path);
-    }
 
-    if (init?.method === 'POST' || init?.method === 'DELETE') {
-      invalidateAfterMutation(path, init.method);
-    }
+      if (!quiet && response.status === 503 && retryCount < maxRetries) {
+        const waitTime = baseDelay * Math.pow(2, retryCount);
+        retryCount++;
+        notifyToast('Service is temporarily unavailable. Retrying...', 'warning', 4000);
+        await new Promise(resolve => setTimeout(resolve, waitTime));
+        continue;
+      }
 
-    if (response.status === 204) {
+      if (response.status === 401) {
+        notifyToast('Your wallet session expired. Please reconnect.', 'warning', 5000);
+        window.dispatchEvent(new CustomEvent('wallet_disconnected'));
+      }
+
+      if (!response.ok) {
+        let message = `HTTP error! status: ${response.status}`;
+        try {
+          const errorData = await response.json();
+          message = errorData.error || errorData.message || message;
+        } catch {
+          try {
+            const errorText = await response.text();
+            message = errorText || message;
+          } catch {}
+        }
+        if (!quiet) progressError();
+        throw new ApiError(response.status, message, path);
+      }
+
+      if (init?.method === 'POST' || init?.method === 'DELETE') {
+        invalidateAfterMutation(path, init.method);
+      }
+
+      if (response.status === 204) {
+        if (!quiet) progressDone();
+        return {} as T;
+      }
+
+      const contentType = response.headers?.get('content-type');
+      const isJson = (contentType && contentType.includes('application/json')) || (typeof response.json === 'function' && typeof response.text !== 'function');
+
       if (!quiet) progressDone();
-      return {} as T;
+      if (isJson && typeof response.json === 'function') {
+        return response.json() as Promise<T>;
+      }
+      if (typeof response.text === 'function') {
+        return response.text() as unknown as Promise<T>;
+      }
+      if (typeof response.json === 'function') {
+        return response.json() as Promise<T>;
+      }
+      return {} as unknown as Promise<T>;
     }
-
-    const contentType = response.headers?.get('content-type');
-    const isJson = (contentType && contentType.includes('application/json')) || (typeof response.json === 'function' && typeof response.text !== 'function');
-
-    if (!quiet) progressDone();
-    if (isJson && typeof response.json === 'function') {
-      return response.json() as Promise<T>;
-    }
-    if (typeof response.text === 'function') {
-      return response.text() as unknown as Promise<T>;
-    }
-    if (typeof response.json === 'function') {
-      return response.json() as Promise<T>;
-    }
-    return {} as unknown as Promise<T>;
-  }
   } catch (err) {
-    // Ensure counter is balanced for any unexpected throw path
+    // Ensure the counter is balanced for any unexpected throw path
     if (!quiet) progressDone();
     throw err;
   }
@@ -134,14 +134,14 @@ function invalidateAfterMutation(path: string, method: 'POST' | 'DELETE') {
 export const apiClient = {
   get: <T>(path: string, init?: Omit<RequestInit, 'method'>, quiet = false) =>
     request<T>(path, { ...init, method: 'GET' }, quiet),
-    
+
   post: <T>(path: string, body?: unknown, init?: Omit<RequestInit, 'method' | 'body'>) =>
     request<T>(path, {
       ...init,
       method: 'POST',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
-    
+
   delete: <T>(path: string, init?: Omit<RequestInit, 'method'>) =>
     request<T>(path, { ...init, method: 'DELETE' }),
 };
@@ -169,6 +169,9 @@ export const getAgentReputation = async (id: string): Promise<import('../types/a
 export const getAgentReputationHistory = async (
   id: string,
 ): Promise<import('../types/agent').ReputationHistory[]> => {
-  return apiClient.get<import('../types/agent').ReputationHistory[]>(`/api/agents/${encodeURIComponent(id)}/reputation-history`);
-  return apiClient.get<import('../types/agent').ReputationHistory[]>(`/api/agents/${encodeURIComponent(id)}/reputation/history`, undefined, true);
+  return apiClient.get<import('../types/agent').ReputationHistory[]>(
+    `/api/agents/${encodeURIComponent(id)}/reputation/history`,
+    undefined,
+    true,
+  );
 };

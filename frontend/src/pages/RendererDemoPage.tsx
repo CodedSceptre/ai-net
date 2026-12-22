@@ -1,9 +1,17 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import AgentOutputRenderer from '../components/agents/AgentOutputRenderer';
-import { RiskItem, ComponentNode } from '../types/agent';
+import { TaskOutputRenderer } from '../components/tasks/TaskOutputRenderer';
 
-const dummyMarkdown = `
+/**
+ * RendererDemoPage — /renderer-demo (development-only route).
+ *
+ * Serves as the living showcase for the production TaskOutputRenderer that task
+ * detail views use for raw agent outputs. Every sample below is the exact kind
+ * of payload the pipeline emits: markdown reports, JSON summaries, plain-text
+ * coordinator logs, very long outputs (pagination) and empty node results.
+ */
+
+const markdownSample = `
 # Research Report: Stellar Network Status
 
 This is a **bold** report on the status of the network.
@@ -14,127 +22,102 @@ This is a **bold** report on the status of the network.
 - Validator Count: 100+
 
 Here is a [link to the explorer](https://stellar.expert).
-`;
 
-const dummyCode = `
+\`\`\`typescript
 import { Keypair } from '@stellar/stellar-sdk';
 
 export function generateNewKeypair() {
   const pair = Keypair.random();
-  console.log("Public Key:", pair.publicKey());
+  console.log('Public Key:', pair.publicKey());
   return pair;
 }
+\`\`\`
 `;
 
-const dummyRisks: RiskItem[] = [
+const jsonSample = JSON.stringify(
   {
-    likelihood: 5,
-    impact: 5,
-    description: 'Validator network outage due to coordination failure',
-    mitigations: ['Run standby validators', 'Coordinate with SDF'],
-    severity: 'critical',
+    taskId: 'task-demo-001',
+    status: 'completed',
+    nodes: [
+      { nodeId: 'node-research', agentType: 'research', status: 'completed' },
+      { nodeId: 'node-risk', agentType: 'risk', status: 'completed' },
+      { nodeId: 'node-report', agentType: 'report', status: 'completed' },
+    ],
+    totals: { amountXLM: '2.3000000', payments: 3 },
   },
-  {
-    likelihood: 4,
-    impact: 3,
-    description: 'High tx fee spikes',
-    mitigations: ['Optimize smart contract logic', 'Implement fee buffering'],
-    severity: 'high',
-  },
-  {
-    likelihood: 3,
-    impact: 4,
-    description: 'Oracle feed desynchronization',
-    mitigations: ['Use multiple independent data feeds'],
-    severity: 'medium',
-  },
-  {
-    likelihood: 2,
-    impact: 2,
-    description: 'Minor front-end component alignment issues',
-    mitigations: ['Establish design system library testing'],
-    severity: 'low',
-  },
-  {
-    likelihood: 5,
-    impact: 1,
-    description: 'Frequent non-critical console warnings in UI',
-    mitigations: ['Clean up React warnings and strict-mode effects'],
-    severity: 'medium',
-  }
-];
+  null,
+  2,
+);
 
-const dummyDesign = {
-  palette: [
-    { name: 'Dark Bg', hex: 'var(--surface-canvas)' },
-    { name: 'Card Slate', hex: 'var(--surface-elevated)' },
-    { name: 'Stellar Blue', hex: 'var(--accent-info)' },
-    { name: 'Green Alert', hex: 'var(--status-success)' },
-    { name: 'Red Danger', hex: 'var(--status-danger)' }
-  ],
-  hierarchy: {
-    name: 'AppShell',
-    children: [
-      {
-        name: 'TopNav',
-        children: [{ name: 'WalletConnect' }, { name: 'ThemeToggle' }]
-      },
-      {
-        name: 'Dashboard',
-        children: [
-          { name: 'KpiGrid' },
-          { name: 'RecentTasks' },
-          { name: 'RiskMatrix' }
-        ]
-      }
-    ]
-  } as ComponentNode
-};
+const textSample = `Coordinator log
+task submitted by wallet GDUMMY...
+decomposed prompt into 3 nodes
+payments released for node-research, node-risk, node-report`;
+
+const longSample = Array.from(
+  { length: 1200 },
+  (_, index) => `line ${index + 1} of the concatenated multi-agent output`,
+).join('\n');
 
 const RendererDemoPage: React.FC = () => {
   const { t } = useTranslation();
 
   return (
-    <div style={{ padding: '40px', maxWidth: '1000px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '30px' }}>
-      <h1 style={{ fontSize: '2rem', marginBottom: '10px' }}>{t('page.rendererDemo.title')}</h1>
-      <p style={{ color: 'var(--text-secondary)' }}>{t('page.rendererDemo.subtitle')}</p>
+    <div
+      style={{
+        padding: '40px',
+        maxWidth: '1000px',
+        margin: '0 auto',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '30px',
+      }}
+    >
+      <header>
+        <h1 style={{ fontSize: '2rem', marginBottom: '10px' }}>
+          {t('page.rendererDemo.title', { defaultValue: 'Output Renderer Demo' })}
+        </h1>
+        <p style={{ color: 'var(--text-secondary)' }}>
+          {t('page.rendererDemo.subtitle', {
+            defaultValue:
+              'The production TaskOutputRenderer auto-detects markdown, JSON and plain text, switches between rendered and raw views, copies output to the clipboard, and paginates long outputs at 500 lines.',
+          })}
+        </p>
+      </header>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '30px' }}>
-        {/* Research */}
-        <div className="glass-panel" style={{ padding: '24px' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>{t('page.rendererDemo.research')}</h2>
-          <AgentOutputRenderer agentType="research" result={dummyMarkdown} />
-        </div>
+      <div className="glass-panel" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>
+          {t('page.rendererDemo.research', { defaultValue: 'Markdown output' })}
+        </h2>
+        <TaskOutputRenderer output={markdownSample} title="Research agent output" />
+      </div>
 
-        {/* Report */}
-        <div className="glass-panel" style={{ padding: '24px' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>{t('page.rendererDemo.report')}</h2>
-          <AgentOutputRenderer agentType="report" result={dummyMarkdown} />
-        </div>
+      <div className="glass-panel" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>
+          {t('page.rendererDemo.coding', { defaultValue: 'JSON output' })}
+        </h2>
+        <TaskOutputRenderer output={jsonSample} title="Task summary payload" />
+      </div>
 
-        {/* Coding */}
-        <div className="glass-panel" style={{ padding: '24px', gridColumn: 'span 2' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>{t('page.rendererDemo.coding')}</h2>
-          <AgentOutputRenderer agentType="coding" result={{ code: dummyCode, language: 'typescript' }} />
-        </div>
+      <div className="glass-panel" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>
+          {t('page.rendererDemo.report', { defaultValue: 'Plain text output' })}
+        </h2>
+        <TaskOutputRenderer output={textSample} title="Coordinator log" />
+      </div>
 
-        {/* Risk */}
-        <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)', alignSelf: 'flex-start' }}>{t('page.rendererDemo.risk')}</h2>
-          <AgentOutputRenderer agentType="risk" result={dummyRisks} />
-        </div>
+      <div className="glass-panel" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>
+          {t('page.rendererDemo.design', { defaultValue: 'Long output (paginated)' })}
+        </h2>
+        <TaskOutputRenderer output={longSample} title="Multi-agent output" />
+      </div>
 
-        {/* Design */}
-        <div className="glass-panel" style={{ padding: '24px' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>{t('page.rendererDemo.design')}</h2>
-          <AgentOutputRenderer agentType="design" result={dummyDesign} />
-        </div>
-
-        {/* Null Result Placeholder */}
-        <div className="glass-panel" style={{ padding: '24px', gridColumn: 'span 2' }}>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>{t('page.rendererDemo.null')}</h2>
-          <AgentOutputRenderer agentType="research" result={null} />
-        </div>
+      <div className="glass-panel" style={{ padding: '24px' }}>
+        <h2 style={{ fontSize: '1.25rem', marginBottom: '16px', color: 'var(--primary)' }}>
+          {t('page.rendererDemo.null', { defaultValue: 'Empty output placeholder' })}
+        </h2>
+        <TaskOutputRenderer output="" title="Pending node output" />
       </div>
     </div>
   );

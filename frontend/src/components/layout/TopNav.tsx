@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { Wallet } from 'lucide-react'
 import { useWallet } from '../../context/WalletContext'
 import { useWalletBalance } from '../../hooks/useWalletBalance'
 import { useToast } from '../../hooks/useToast'
@@ -11,11 +12,9 @@ import type { SupportedLanguage } from '../../i18n/options'
 import type { WsConnectionState } from '../../hooks/useAgentStatusSocket'
 import './TopNav.css'
 import { useOnboarding } from '../../context/OnboardingContext'
-import useTheme from '../../hooks/useTheme'
-import { Sun, Moon, Wallet } from 'lucide-react'
 import LanguageSwitcher from './LanguageSwitcher'
 import { ThemeToggle } from './ThemeToggle'
-import { Wallet } from 'lucide-react'
+import { GlobalSearch } from './GlobalSearch'
 
 // ── WS status indicator ────────────────────────────────────────────────────
 
@@ -60,8 +59,6 @@ const WsStatusIndicator: React.FC<WsStatusIndicatorProps> = ({ state }) => {
     </span>
   )
 }
-import { Sun, Moon, Monitor } from 'lucide-react'
-import { GlobalSearch } from './GlobalSearch'
 
 interface TopNavProps {
   onMenuClick: () => void
@@ -86,13 +83,12 @@ const LANGUAGE_OPTIONS: Record<
 > = {
   en: { flag: '🇬🇧', nativeName: 'English', shortLabel: 'EN' },
   es: { flag: '🇪🇸', nativeName: 'Español', shortLabel: 'ES' },
-  zh: { flag: '🇨🇳', nativeName: '中文', shortLabel: '中文' },
 }
 
-const TopNav: React.FC<TopNavProps> = ({ 
-  onMenuClick, 
-  onToggleSidebar, 
-  sidebarCollapsed, 
+const TopNav: React.FC<TopNavProps> = ({
+  onMenuClick,
+  onToggleSidebar,
+  sidebarCollapsed,
   isMobile,
   isDrawerOpen = false,
   wsConnectionState,
@@ -105,7 +101,6 @@ const TopNav: React.FC<TopNavProps> = ({
   const navigate = useNavigate()
   const onboarding = useOnboarding()
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const { setMode, effectiveTheme } = useTheme()
   const [isConnecting, setIsConnecting] = useState(false)
 
   const activeLanguage = (i18n.resolvedLanguage ?? 'en') as SupportedLanguage
@@ -151,7 +146,7 @@ const TopNav: React.FC<TopNavProps> = ({
     <header className="top-nav" role="banner">
       <div className="nav-left">
         {isMobile ? (
-          <button 
+          <button
             className="hamburger"
             onClick={onMenuClick}
             aria-label={t('a11y.openNavigationMenu')}
@@ -162,22 +157,22 @@ const TopNav: React.FC<TopNavProps> = ({
             <span></span>
           </button>
         ) : (
-          <button 
+          <button
             className="sidebar-toggle"
             onClick={onToggleSidebar}
             aria-label={sidebarCollapsed ? t('a11y.expandSidebar') : t('a11y.collapseSidebar')}
             aria-expanded={!sidebarCollapsed}
           >
             <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-              <path d="M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h14v2H3v-2z"/>
+              <path d="M3 5h14v2H3V5zm0 4h14v2H3V9zm0 4h14v2H3v-2z" />
             </svg>
           </button>
         )}
-        
+
         <div className="logo">
           <span>ai-net</span>
         </div>
-        
+
         <h1 className="page-title" id="page-title">
           {getTitle()}
         </h1>
@@ -191,7 +186,12 @@ const TopNav: React.FC<TopNavProps> = ({
         <NotificationBell />
         {onboarding && connected && (
           <div className="tour-settings">
-            <button type="button" aria-expanded={settingsOpen} aria-controls={settingsOpen ? "tour-settings-menu" : undefined} onClick={() => setSettingsOpen(!settingsOpen)}>
+            <button
+              type="button"
+              aria-expanded={settingsOpen}
+              aria-controls={settingsOpen ? 'tour-settings-menu' : undefined}
+              onClick={() => setSettingsOpen(!settingsOpen)}
+            >
               Settings
             </button>
             {settingsOpen && (
