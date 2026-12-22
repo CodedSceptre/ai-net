@@ -38,7 +38,6 @@ const server = setupServer(
     const page = Number(url.searchParams.get('page') ?? 1);
     const pageSize = Number(url.searchParams.get('pageSize') ?? PAGE_SIZE);
     const start = (page - 1) * pageSize;
-    const end = start + pageSize;
     return HttpResponse.json(serverResponse.slice(0, start + pageSize > serverResponse.length ? serverResponse.length : start + pageSize));
   })
 );

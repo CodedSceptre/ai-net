@@ -90,20 +90,16 @@ function validateFile(
 /** Simulated upload: fires progress events over ~1.5 s then resolves. */
 async function simulateUpload(
   taskId: string | undefined,
-  file: File,
+  _file: File,
   onProgress: (pct: number) => void,
 ): Promise<void> {
+  void taskId;
   // If a real endpoint exists, replace the simulation below.
   const STEPS = 10;
   for (let i = 1; i <= STEPS; i++) {
     await new Promise<void>((r) => setTimeout(r, 120 + Math.random() * 60));
     onProgress(Math.round((i / STEPS) * 100));
   }
-  // Real implementation would be:
-  //   const form = new FormData();
-  //   form.append('file', file);
-  //   await fetch(`/api/tasks/${taskId}/attachments`, { method: 'POST', body: form });
-  void taskId;
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
