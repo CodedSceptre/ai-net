@@ -3,7 +3,7 @@ import { useTranslation, Trans } from 'react-i18next'
 import { QRCodeSVG } from 'qrcode.react'
 import { Wallet, Copy, ExternalLink, Download } from 'lucide-react'
 import { useWallet } from '../context/WalletContext'
-import { useWalletBalance } from '../hooks/useWalletBalance'
+import { useWalletBalance, LOW_BALANCE_XLM, CRITICAL_BALANCE_XLM } from '../hooks/useWalletBalance'
 import { useToast } from '../hooks/useToast'
 import { useTransactionHistory } from '../hooks/useTransactionHistory'
 import { SendXLMForm } from '../components/wallet/SendXLMForm'
@@ -349,6 +349,27 @@ function WalletPage() {
           {t('nav.wallet')}
         </h1>
       </div>
+
+      {/* Low-balance warning banner */}
+      {!balanceLoading && !balanceError && parseFloat(balance) < LOW_BALANCE_XLM && (
+        parseFloat(balance) < CRITICAL_BALANCE_XLM ? (
+          <div className={`${styles.balanceWarning} ${styles.balanceWarningRed}`} role="alert">
+            <span>Critical balance: fund your wallet to continue.</span>
+            <a
+              href="https://friendbot.stellar.org"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={styles.balanceWarningLink}
+            >
+              Get testnet XLM →
+            </a>
+          </div>
+        ) : (
+          <div className={`${styles.balanceWarning} ${styles.balanceWarningAmber}`} role="alert">
+            <span>Low balance: you may not have enough XLM to submit tasks.</span>
+          </div>
+        )
+      )}
 
       {/* Balance Card */}
       <div className={styles.balanceCard}>

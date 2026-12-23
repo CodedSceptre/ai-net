@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 
 const HORIZON_URL = 'https://horizon-testnet.stellar.org'
-const POLL_INTERVAL = 10_000
+const POLL_INTERVAL = 30_000
+
+export const LOW_BALANCE_XLM = 10
+export const CRITICAL_BALANCE_XLM = 1
 
 export interface WalletBalance {
   asset_type: 'native' | 'credit_alphanum4' | 'credit_alphanum12'
@@ -19,23 +22,6 @@ interface BalanceInfo {
   error: string | null
 }
 
-/**
- * Fetches the full balance set for a Stellar account from Horizon testnet and
- * keeps it fresh with a background poll every {@link POLL_INTERVAL} ms.
- *
- * The native XLM balance is always present for a funded account; additional
- * trustlines surface as `credit_alphanum4`/`credit_alphanum12` entries.
- * Only the first fetch sets `loading: true`; subsequent background polls update
- * `balance` and `balances` silently to avoid triggering skeleton re-renders.
- *
- * @param publicKey - Stellar G-address of the account to query, or `null` to
- *   skip fetching (balance is reset to `'0'`).
- * @returns An object containing:
- *   - `balance` — native XLM balance as a string (e.g. `"9999.9999990"`).
- *   - `balances` — full list of on-chain balances including issued assets.
- *   - `loading` — `true` only on the initial fetch.
- *   - `error` — error message string, or `null` when no error has occurred.
- */
 export function useWalletBalance(publicKey: string | null): BalanceInfo {
   const [balance, setBalance] = useState<string>('0')
   const [balances, setBalances] = useState<WalletBalance[]>([])
@@ -56,7 +42,6 @@ export function useWalletBalance(publicKey: string | null): BalanceInfo {
       return
     }
 
-    // Only show loading indicator on the first fetch, not on subsequent polls
     if (isFirstLoad.current) {
       setLoading(true)
     }
@@ -87,15 +72,37 @@ export function useWalletBalance(publicKey: string | null): BalanceInfo {
   }, [])
 
   useEffect(() => {
-    fetchBalance()
+    const startInterval = () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current)
+      }
+      intervalRef.current = setInterval(fetchBalance, POLL_INTERVAL)
+    }
 
-    intervalRef.current = setInterval(fetchBalance, POLL_INTERVAL)
-
-    return () => {
+    const stopInterval = () => {
       if (intervalRef.current) {
         clearInterval(intervalRef.current)
         intervalRef.current = null
       }
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopInterval()
+      } else {
+        fetchBalance()
+        startInterval()
+      }
+    }
+
+    fetchBalance()
+    startInterval()
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    return () => {
+      stopInterval()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [fetchBalance])
 
