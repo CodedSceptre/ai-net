@@ -77,7 +77,7 @@ export function TaskSubmissionForm() {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const { load, save, clear } = useTaskDraft();
-  const { submitTask, status, error } = useTaskSubmit();
+  const { submitTask, status, error, lastPayload, reset } = useTaskSubmit();
   const pendingNav = useRef<number | null>(null);
   const { publicKey } = useWallet();
   const { balance } = useWalletBalance(publicKey);
@@ -204,6 +204,7 @@ export function TaskSubmissionForm() {
               window.clearTimeout(pendingNav.current);
               pendingNav.current = null;
             }
+            reset();
             showToast('Task creation undone', 'info', 3000);
           },
         },
@@ -211,16 +212,29 @@ export function TaskSubmissionForm() {
     } catch (submitError) {
       const message =
         submitError instanceof Error ? submitError.message : t('task.submit.unableToSubmit');
-      const isNetworkError =
-        message.toLowerCase().includes('network') || message.toLowerCase().includes('fetch');
+      // Determine whether the failure looks like a transient server/network
+      // error (5xx, fetch failure) so we know to offer a Retry action.
+      const isRetryable =
+        message.toLowerCase().includes('network') ||
+        message.toLowerCase().includes('fetch') ||
+        message.toLowerCase().includes('503') ||
+        message.toLowerCase().includes('502') ||
+        message.toLowerCase().includes('500') ||
+        message.toLowerCase().includes('service unavailable');
       showToast(message, 'error', {
-        duration: isNetworkError ? 8000 : 6000,
-        ...(isNetworkError
+        duration: isRetryable ? 10000 : 6000,
+        ...(isRetryable
           ? {
               action: {
                 label: t('common.retry') || 'Retry',
                 onClick: () => {
-                  void handleSubmit(onSubmit)();
+                  // Use lastPayload captured by the hook so the user does not
+                  // have to re-enter data after a transient server error.
+                  if (lastPayload) {
+                    void submitTask(lastPayload);
+                  } else {
+                    void handleSubmit(onSubmit)();
+                  }
                 },
               },
             }
@@ -530,12 +544,6 @@ export function TaskSubmissionForm() {
           </span>
         )}
       </WizardStep>
-
-      {error && (
-        <div role="alert" className={styles.errorBanner}>
-          {error}
-        </div>
-      )}
 
       <ConfirmDialog
         open={showInsufficientBalanceConfirm}

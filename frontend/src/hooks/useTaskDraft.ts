@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import type { AgentPreference } from '../services/taskService';
 
 export interface TaskDraft {
@@ -76,13 +76,26 @@ export function clearTaskDraft(): void {
 }
 
 /**
- * Runtime hook wrapping the draft persistence functions. Keeping a single
- * hook keeps the wizard component thin while sharing the storage key and
- * the (de)serialization logic with tests.
+ * Runtime hook wrapping the draft persistence functions. Exposes a reactive
+ * `draft` state that updates whenever `save` or `clear` is called, so
+ * components can subscribe to the current draft value without calling `load`
+ * imperatively.
+ *
+ * The `load`, `save`, and `clear` functions remain unchanged for backward
+ * compatibility.
  */
 export function useTaskDraft() {
-  const save = useCallback((draft: TaskDraft) => saveTaskDraft(draft), []);
-  const clear = useCallback(() => clearTaskDraft(), []);
+  const [draft, setDraft] = useState<TaskDraft | null>(() => loadTaskDraft());
 
-  return { load: loadTaskDraft, save, clear };
+  const save = useCallback((d: TaskDraft) => {
+    saveTaskDraft(d);
+    setDraft(d);
+  }, []);
+
+  const clear = useCallback(() => {
+    clearTaskDraft();
+    setDraft(null);
+  }, []);
+
+  return { load: loadTaskDraft, save, clear, draft };
 }
