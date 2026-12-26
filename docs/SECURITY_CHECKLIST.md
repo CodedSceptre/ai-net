@@ -13,6 +13,7 @@ Unchecked items must have a tracked issue with owner and ETA.
 - [ ] **T4** — Input validation: all API endpoints use Zod/schema validation on request body
 - [ ] **T5** — SQL injection prevention: all queries use parameterized statements (no string concatenation)
 - [ ] **T6** — XSS prevention: frontend HTML is escaped; no `dangerouslySetInnerHTML` on untrusted content
+- [ ] **T6a** — HTTP security headers: `securityHeadersMiddleware` active; CSP, HSTS, X-Frame-Options DENY, Referrer-Policy strict-origin all present (see [SECURITY_HARDENING.md §3](./SECURITY_HARDENING.md#http-security-headers))
 - [ ] **T7** — CSRF: SameSite=Strict cookies on all auth tokens
 - [ ] **T8** — Rate limiting: all API endpoints have rate limits configured
 - [ ] **T9** — Error messages: no stack traces or internal details leaked to clients

@@ -1,7 +1,7 @@
 import React from 'react'
 import { useTranslation, Trans } from 'react-i18next'
 import { Link } from 'react-router-dom'
-import { Github, Twitter, MessageCircle, Heart } from 'lucide-react'
+import { CodeXml, Share2, MessageCircle, Heart } from 'lucide-react'
 
 const GITHUB_URL = 'https://github.com/Epta-Node/ai-net'
 const TWITTER_URL = 'https://x.com/GuildNet_'
@@ -125,10 +125,10 @@ const Footer: React.FC = () => {
           </p>
           <div className="flex items-center gap-4">
             <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" aria-label="GitHub" className="text-text-secondary hover:text-text-primary transition-colors">
-              <Github size={16} />
+              <CodeXml size={16} />
             </a>
             <a href={TWITTER_URL} target="_blank" rel="noopener noreferrer" aria-label="Twitter" className="text-text-secondary hover:text-text-primary transition-colors">
-              <Twitter size={16} />
+              <Share2 size={16} />
             </a>
             <a href={DISCORD_URL} target="_blank" rel="noopener noreferrer" aria-label="Discord" className="text-text-secondary hover:text-text-primary transition-colors">
               <MessageCircle size={16} />

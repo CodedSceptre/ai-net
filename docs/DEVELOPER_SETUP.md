@@ -12,8 +12,8 @@ Install the following foundational toolchains before starting:
 |---|---|---|---|
 | **Node.js** | `v20.x LTS` (or `v22.x`) | Backend API & Next.js Frontend | [nodejs.org](https://nodejs.org/) |
 | **npm** | `v10.x+` | Package management | Included with Node.js |
-| **Rust & Cargo** | `v1.80.0+` | Soroban Smart Contracts | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| **WASM Target** | `wasm32-unknown-unknown` | Compiling Rust to WebAssembly | `rustup target add wasm32-unknown-unknown` |
+| **Rust & Cargo** | `v1.91.0+` (enforced MSRV) | Soroban Smart Contracts (verified in `.github/workflows/smart-contracts.yml`) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| **WASM Target** | `wasm32v1-none` | Compiling Soroban contracts to WebAssembly | `rustup target add wasm32v1-none` |
 | **Stellar CLI** | `v21.x+` | Soroban contract deployments & RPC | `cargo install --locked stellar-cli --features opt` |
 | **Docker & Compose** | `v24.x+` / Compose `v2.x+` | PostgreSQL, Redis, and local node | [docker.com](https://www.docker.com/) |
 

@@ -3,6 +3,14 @@ name: Storybook
 on:
   push:
     branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/storybook.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/storybook.yml"
   workflow_dispatch:
 
 permissions:
@@ -11,12 +19,14 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: storybook-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    name: Build Storybook & Run WCAG 2.1 AA Accessibility Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -34,13 +44,33 @@ jobs:
       - name: Build Storybook
         run: npm --prefix frontend run build-storybook
 
-      - name: Upload artifact
+      - name: Install Playwright Chromium for Storybook a11y tests
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Storybook accessibility tests (axe WCAG 2.1 AA)
+        working-directory: frontend
+        run: npm run test-storybook:ci
+        env:
+          CI: "true"
+
+      - name: Summarise Storybook accessibility violations
+        if: failure()
+        run: |
+          {
+            echo "### Storybook Accessibility Audit Failed (WCAG 2.1 AA)"
+            echo "One or more stories reported axe-core WCAG 2.1 AA violations. Inspect the step log above for rule IDs, WCAG criteria links, and affected DOM selectors."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Pages artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/storybook-static
 
   deploy:
     needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

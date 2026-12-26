@@ -1,14 +1,16 @@
 /**
  * ErrorBoundary — catches render errors in the React component tree.
  *
- * Changes in this file (issue #657):
- *  - componentDidCatch now calls Sentry.captureException with the component
- *    stack trace and stores the resulting event ID in state.
- *  - Fallback UI: human-readable message, error ID (Sentry event ID or local
- *    UUID), "Return to Dashboard" and "Try again" buttons.
+ * Behaviour (issue #951):
+ *  - componentDidCatch reports the error to Sentry (via the shared
+ *    services/sentry adapter) together with the component stack and the
+ *    boundary label, and stores the resulting event ID in state.
+ *  - Fallback UI: human-readable message, error ID (Sentry event ID or a
+ *    local fallback), "Reload page" and "Try again" actions plus a link back
+ *    to the dashboard.
  *  - Accepts an optional `fallback` prop for custom per-component fallbacks.
  *  - RouteErrorBoundary wraps individual route elements so a crash in one
- *    route does not affect other pages or the navigation shell.
+ *    route does not take down other pages or the navigation shell.
  */
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
@@ -43,6 +45,10 @@ interface FallbackProps {
 }
 
 function DefaultFallback({ errorId, onRetry }: FallbackProps) {
+  const reload = () => {
+    window.location.reload();
+  };
+
   return (
     <div className={styles.container} role="alert">
       <div className={styles.icon} aria-hidden="true">⚠</div>
@@ -54,16 +60,20 @@ function DefaultFallback({ errorId, onRetry }: FallbackProps) {
         Error ID: <code>{errorId}</code>
       </p>
       <div className={styles.actions}>
-        <a href="/" className={styles.primaryButton}>
-          Return to Dashboard
-        </a>
+        <button type="button" className={styles.primaryButton} onClick={reload}>
+          Reload page
+        </button>
         <button
           type="button"
           className={styles.secondaryButton}
           onClick={onRetry}
+          data-testid="error-boundary-retry"
         >
           Try again
         </button>
+        <a href="/" className={styles.secondaryButton}>
+          Return to Dashboard
+        </a>
       </div>
     </div>
   );
@@ -132,43 +142,6 @@ export interface RouteErrorBoundaryProps {
  *   </RouteErrorBoundary>
  */
 export function RouteErrorBoundary({ children, label }: RouteErrorBoundaryProps) {
-  return <ErrorBoundary label={label}>{children}</ErrorBoundary>;
-export class RouteErrorBoundary extends Component<
-  RouteErrorBoundaryProps,
-  State
-> {
-  public state: State = {
-    hasError: false,
-    error: null,
-  };
-
-  public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
-  }
-
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    if (import.meta.env.DEV) {
-      console.error(
-        `RouteErrorBoundary [${this.props.label ?? "Route"}] caught an error:`,
-        error,
-        errorInfo,
-      );
-    }
-  }
-
-  public render() {
-    if (this.state.hasError) {
-      return (
-        <ServerErrorPage
-          error={this.state.error}
-          onRetry={() => this.setState({ hasError: false, error: null })}
-        />
-      );
-    }
-
-    return this.props.children;
-  }
-export function RouteErrorBoundary({ children, label }: Props) {
   return <ErrorBoundary label={label}>{children}</ErrorBoundary>;
 }
 

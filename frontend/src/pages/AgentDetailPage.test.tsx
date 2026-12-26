@@ -40,6 +40,8 @@ const mockReputation = {
 const baseResult: AgentDetailResult = {
   agent: null,
   reputation: null,
+  reputationHistory: [],
+  reputationHistoryLoading: false,
   loading: false,
   agentLoading: false,
   reputationLoading: false,

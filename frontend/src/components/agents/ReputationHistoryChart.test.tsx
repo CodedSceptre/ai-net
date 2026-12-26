@@ -48,7 +48,7 @@ describe('agent reputation charts', () => {
     ]} />)
     expect({
       composite: screen.getByText('4.2 / 5').textContent,
-      legend: screen.getAllByRole('listitem').map((item) => item.textContent),
+      legend: screen.getAllByRole('listitem').map((item: HTMLElement) => item.textContent),
       proportions: screen.getByText('50/30/20').textContent,
     }).toMatchInlineSnapshot(`
       {

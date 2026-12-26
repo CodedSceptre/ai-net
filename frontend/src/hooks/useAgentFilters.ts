@@ -3,21 +3,21 @@
  *
  * Reads multi-criteria agent filter state from URL query params (via React
  * Router's useSearchParams) and writes changes back to the URL on every
- * update using `replace` so the history stack stays clean.
+ * update using `replace` so the history stack and scroll position stay clean.
  *
  * URL param mapping:
- *   caps        – comma-separated capability list   e.g. research,coding
- *   pmin / pmax – price range in XLM                e.g. pmin=5&pmax=50
- *   rmin / rmax – reputation range 0–5              e.g. rmin=3&rmax=5
- *   available   – '1' when availableOnly is true
- *   status      – 'active' | 'inactive'
- *   sort / dir  – sort key and direction
+ *   capabilities – comma-separated capability list   e.g. ?capabilities=research,risk
+ *   pmin / pmax  – price range in XLM                e.g. pmin=5&pmax=50
+ *   rmin / rmax  – reputation range 0–5              e.g. rmin=3&rmax=5
+ *   available    – '1' when availableOnly is true
+ *   status       – 'active' | 'inactive'
+ *   sort / dir   – sort key and direction
+ *   q            – search query string
  */
 
 import { useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
-  DEFAULT_FILTERS,
   countActiveFilters,
   filtersFromSearchParams,
   filtersToSearchParams,
@@ -33,7 +33,7 @@ export interface UseAgentFiltersResult {
   setFilters: (next: AgentFilters) => void
   /** Merge a partial update into the current filter state. */
   updateFilters: (next: Partial<AgentFilters>) => void
-  /** Convenience: toggle a capability on/off. */
+  /** Convenience: toggle a capability tag on/off. */
   toggleCapability: (capability: string) => void
   /** Convenience: set the price range. */
   setPriceRange: (min: number | null, max: number | null) => void
@@ -59,10 +59,13 @@ export function useAgentFilters(): UseAgentFiltersResult {
     [filters]
   )
 
-  // Write helper — always uses `replace` to avoid polluting history.
+  // Write helper — uses `replace` and preserves scroll position.
   const writeFilters = useCallback(
     (next: AgentFilters) => {
-      setSearchParams(filtersToSearchParams(next), { replace: true })
+      setSearchParams(filtersToSearchParams(next), {
+        replace: true,
+        preventScrollReset: true,
+      })
     },
     [setSearchParams]
   )
@@ -79,12 +82,14 @@ export function useAgentFilters(): UseAgentFiltersResult {
 
   const toggleCapability = useCallback(
     (capability: string) => {
-      const already = filters.capabilities.includes(capability)
+      const normalized = capability.trim()
+      if (!normalized) return
+      const already = filters.capabilities.includes(normalized)
       writeFilters({
         ...filters,
         capabilities: already
-          ? filters.capabilities.filter((c) => c !== capability)
-          : [...filters.capabilities, capability],
+          ? filters.capabilities.filter((c) => c !== normalized)
+          : [...filters.capabilities, normalized],
       })
     },
     [filters, writeFilters]
@@ -108,7 +113,7 @@ export function useAgentFilters(): UseAgentFiltersResult {
   )
 
   const clearFilters = useCallback(
-    () => setSearchParams({}, { replace: true }),
+    () => setSearchParams({}, { replace: true, preventScrollReset: true }),
     [setSearchParams]
   )
 

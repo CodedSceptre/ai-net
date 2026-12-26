@@ -24,10 +24,6 @@ const ResearchReportRenderer: React.FC<Props> = ({ result, searchQuery }) => {
   const { effectiveTheme } = useContext(ThemeContext);
   const markdown = getMarkdown(result);
   const lightbox = useLightbox();
-  const images: LightboxImage[] = Array.from(
-    (markdown ?? '').matchAll(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+"([^"]*)")?\)/g),
-    ([, alt, url, title]) => ({ url, alt, title }),
-  );
   const reportRef = useRef<HTMLDivElement>(null);
 
   if (!markdown) {
@@ -44,7 +40,7 @@ const ResearchReportRenderer: React.FC<Props> = ({ result, searchQuery }) => {
           border: '1px dashed var(--white-alpha-10)',
         }}
       >
-        {t('agent.research.empty')}
+        {t('agent.research.empty', { defaultValue: 'No report content available.' })}
       </div>
     );
   }
@@ -64,7 +60,7 @@ const ResearchReportRenderer: React.FC<Props> = ({ result, searchQuery }) => {
           fontStyle: 'italic',
         }}
       >
-        No report content matching search filter "{searchQuery}".
+        No report content matching search filter &quot;{searchQuery}&quot;.
       </div>
     );
   }
@@ -73,173 +69,202 @@ const ResearchReportRenderer: React.FC<Props> = ({ result, searchQuery }) => {
 
   const content = (
     <>
-    <div
-      ref={reportRef}
-      className="markdown-body"
-      id="research-markdown"
-      data-testid="research-markdown"
-      style={{
-        color: 'var(--text-primary)',
-        lineHeight: '1.7',
-        fontSize: '1rem',
-      }}
-    >
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          code({ inline, className, children, ...props }: any) {
-            const match = /language-(\w+)/.exec(className || '');
-            const codeString = String(children).replace(/\n$/, '');
-            if (!inline && match) {
-              return (
-                <div
-                  style={{
-                    position: 'relative',
-                    margin: '16px 0',
-                    borderRadius: '8px',
-                    overflow: 'hidden',
-                    border: '1px solid var(--border-muted)',
-                    backgroundColor: 'var(--surface-primary)',
-                  }}
-                  data-testid="code-block"
-                >
+      <div
+        ref={reportRef}
+        className="markdown-body"
+        id="research-markdown"
+        data-testid="research-markdown"
+        style={{
+          color: 'var(--text-primary)',
+          lineHeight: '1.7',
+          fontSize: '1rem',
+        }}
+      >
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          components={{
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            code({ inline, className, children, ...props }: any) {
+              const match = /language-(\w+)/.exec(className || '');
+              const codeString = String(children).replace(/\n$/, '');
+              if (!inline && match) {
+                return (
                   <div
                     style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '6px 12px',
-                      background: 'var(--surface-hover-subtle)',
-                      borderBottom: '1px solid var(--border-muted)',
+                      position: 'relative',
+                      margin: '16px 0',
+                      borderRadius: '8px',
+                      overflow: 'hidden',
+                      border: '1px solid var(--border-muted)',
+                      backgroundColor: 'var(--surface-primary)',
+                    }}
+                    data-testid="code-block"
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 12px',
+                        background: 'var(--surface-hover-subtle)',
+                        borderBottom: '1px solid var(--border-muted)',
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: '0.75rem',
+                          fontFamily: 'monospace',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {match[1]}
+                      </span>
+                      <CopyButton text={codeString} label="Copy" />
+                    </div>
+                    <SyntaxHighlighter
+                      language={match[1]}
+                      style={effectiveTheme === 'dark' ? vscDarkPlus : oneLight}
+                      customStyle={{ margin: 0, padding: '16px', fontSize: '0.85rem' }}
+                    >
+                      {codeString}
+                    </SyntaxHighlighter>
+                  </div>
+                );
+              }
+              return (
+                <code
+                  className={className}
+                  style={{
+                    background: 'var(--surface-hover)',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    fontFamily: 'monospace',
+                    fontSize: '0.85rem',
+                  }}
+                  {...props}
+                >
+                  {children}
+                </code>
+              );
+            },
+            img({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+              return (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    const elements = Array.from(
+                      reportRef.current?.querySelectorAll('img') ?? [],
+                    );
+                    const images: LightboxImage[] = elements.map((image) => ({
+                      url: image.src,
+                      alt: image.alt,
+                      title: image.title,
+                    }));
+                    const index = elements.findIndex((image) =>
+                      event.currentTarget.contains(image),
+                    );
+                    lightbox.openLightbox(images, Math.max(index, 0));
+                  }}
+                  aria-label={`Open image: ${alt || title || 'report image'}`}
+                  style={{
+                    display: 'block',
+                    maxWidth: '100%',
+                    padding: 0,
+                    border: 0,
+                    background: 'transparent',
+                    cursor: 'zoom-in',
+                  }}
+                >
+                  <img
+                    src={src}
+                    alt={alt ?? ''}
+                    title={title}
+                    style={{ maxWidth: '100%', height: 'auto' }}
+                  />
+                </button>
+              );
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            a({ href, children }: any) {
+              return (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="external-link"
+                  style={{ color: 'var(--accent-cyan)', textDecoration: 'underline' }}
+                >
+                  {children}
+                </a>
+              );
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            table({ children }: any) {
+              return (
+                <div style={{ overflowX: 'auto', margin: '20px 0' }} data-testid="markdown-table">
+                  <table
+                    style={{
+                      width: '100%',
+                      borderCollapse: 'collapse',
+                      border: '1px solid var(--border-muted)',
+                      borderRadius: '8px',
+                      overflow: 'hidden',
                     }}
                   >
-                    <span style={{ fontSize: '0.75rem', fontFamily: 'monospace', color: 'var(--text-muted)' }}>
-                      {match[1]}
-                    </span>
-                    <CopyButton text={codeString} label="Copy" />
-                  </div>
-                  <SyntaxHighlighter
-                    language={match[1]}
-                    style={effectiveTheme === 'dark' ? vscDarkPlus : oneLight}
-                    customStyle={{ margin: 0, padding: '16px', fontSize: '0.85rem' }}
-                  >
-                    {codeString}
-                  </SyntaxHighlighter>
+                    {children}
+                  </table>
                 </div>
               );
-            }
-            return (
-              <code
-                className={className}
-                style={{
-                  background: 'var(--surface-hover)',
-                  padding: '2px 6px',
-                  borderRadius: '4px',
-                  fontFamily: 'monospace',
-                  fontSize: '0.85rem',
-                }}
-                {...props}
-              >
-                {children}
-              </code>
-            );
-          },
-          img({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
-            return (
-              <button
-                type="button"
-                onClick={() => lightbox.openLightbox(imageIndex >= 0 ? images : src ? [{ url: src, alt, title }] : [], Math.max(imageIndex, 0))}
-                onClick={(event) => {
-                  const elements = Array.from(reportRef.current?.querySelectorAll('img') ?? []);
-                  const images: LightboxImage[] = elements.map(image => ({
-                    url: image.src, alt: image.alt, title: image.title,
-                  }));
-                  const index = elements.findIndex(image => event.currentTarget.contains(image));
-                  if (index >= 0) lightbox.openLightbox(images, index);
-                }}
-                aria-label={`Open image: ${alt || title || 'report image'}`}
-                style={{ display: 'block', maxWidth: '100%', padding: 0, border: 0, background: 'transparent', cursor: 'zoom-in' }}
-              >
-                <img src={src} alt={alt ?? ''} title={title} style={{ maxWidth: '100%', height: 'auto' }} />
-              </button>
-            );
-          },
-          a({ href, children }: any) {
-            return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                data-testid="external-link"
-                style={{ color: 'var(--accent-cyan)', textDecoration: 'underline' }}
-              >
-                {children}
-              </a>
-            );
-          },
-          table({ children }: any) {
-            return (
-              <div style={{ overflowX: 'auto', margin: '20px 0' }} data-testid="markdown-table">
-                <table
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            tr({ children, ...props }: any) {
+              return (
+                <tr
                   style={{
-                    width: '100%',
-                    borderCollapse: 'collapse',
-                    border: '1px solid var(--border-muted)',
-                    borderRadius: '8px',
-                    overflow: 'hidden',
+                    borderBottom: '1px solid var(--border-muted)',
+                  }}
+                  className="markdown-tr"
+                  {...props}
+                >
+                  {children}
+                </tr>
+              );
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            th({ children }: any) {
+              return (
+                <th
+                  style={{
+                    padding: '10px 14px',
+                    background: 'var(--surface-hover)',
+                    color: 'var(--text-primary)',
+                    fontWeight: 600,
+                    textAlign: 'left',
                   }}
                 >
                   {children}
-                </table>
-              </div>
-            );
-          },
-          tr({ children, ...props }: any) {
-            return (
-              <tr
-                style={{
-                  borderBottom: '1px solid var(--border-muted)',
-                }}
-                className="markdown-tr"
-                {...props}
-              >
-                {children}
-              </tr>
-            );
-          },
-          th({ children }: any) {
-            return (
-              <th
-                style={{
-                  padding: '10px 14px',
-                  background: 'var(--surface-hover)',
-                  color: 'var(--text-primary)',
-                  fontWeight: 600,
-                  textAlign: 'left',
-                }}
-              >
-                {children}
-              </th>
-            );
-          },
-          td({ children }: any) {
-            return (
-              <td
-                style={{
-                  padding: '10px 14px',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.9rem',
-                }}
-              >
-                {children}
-              </td>
-            );
-          },
-        }}
-      >
-        {markdown}
-      </ReactMarkdown>
-    </div>
+                </th>
+              );
+            },
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            td({ children }: any) {
+              return (
+                <td
+                  style={{
+                    padding: '10px 14px',
+                    color: 'var(--text-primary)',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  {children}
+                </td>
+              );
+            },
+          }}
+        >
+          {markdown}
+        </ReactMarkdown>
+      </div>
       <ImageLightbox
         isOpen={lightbox.isOpen}
         images={lightbox.images}

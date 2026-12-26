@@ -11,6 +11,16 @@ import { describe, it, expect } from 'vitest'
 import en from './locales/en.json'
 import es from './locales/es.json'
 import zh from './locales/zh.json'
+import enCommon from './en/common.json'
+import esCommon from './es/common.json'
+import enAgents from './en/agents.json'
+import esAgents from './es/agents.json'
+import enTasks from './en/tasks.json'
+import esTasks from './es/tasks.json'
+import enPayments from './en/payments.json'
+import esPayments from './es/payments.json'
+import enWallet from './en/wallet.json'
+import esWallet from './es/wallet.json'
 
 function flattenKeys(obj: Record<string, unknown>, prefix = ''): string[] {
   const keys: string[] = []
@@ -89,4 +99,29 @@ describe('i18n parity · en ↔ es', () => {
     }
     expect(duplicates).toEqual([])
   })
+})
+
+const NAMESPACE_PAIRS: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+  ['common', enCommon as Record<string, unknown>, esCommon as Record<string, unknown>],
+  ['agents', enAgents as Record<string, unknown>, esAgents as Record<string, unknown>],
+  ['tasks', enTasks as Record<string, unknown>, esTasks as Record<string, unknown>],
+  ['payments', enPayments as Record<string, unknown>, esPayments as Record<string, unknown>],
+  ['wallet', enWallet as Record<string, unknown>, esWallet as Record<string, unknown>],
+]
+
+describe('i18n feature namespace parity · en ↔ es', () => {
+  for (const [namespace, enBundle, esBundle] of NAMESPACE_PAIRS) {
+    const nsEnKeys = flattenKeys(enBundle).sort()
+    const nsEsKeys = flattenKeys(esBundle).sort()
+
+    it(`${namespace}: every key in en exists in es`, () => {
+      const missingInEs = nsEnKeys.filter((k) => !nsEsKeys.includes(k))
+      expect(missingInEs).toEqual([])
+    })
+
+    it(`${namespace}: every key in es exists in en`, () => {
+      const missingInEn = nsEsKeys.filter((k) => !nsEnKeys.includes(k))
+      expect(missingInEn).toEqual([])
+    })
+  }
 })
