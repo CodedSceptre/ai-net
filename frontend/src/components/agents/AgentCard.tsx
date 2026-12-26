@@ -6,6 +6,10 @@
  *   - name + truncated agent id
  *   - color-coded capability badges
  *   - reputation as a 0-5 star rating (rounds to the nearest 0.5)
+ *   - a 30-day reputation sparkline (SVG, no chart library) rendered in the
+ *     bottom-right corner, green for an upward trend and red for a downward
+ *     trend, with a "Not enough data" placeholder below seven data points
+ *     (issue #950)
  *   - XLM price per task with a USD equivalent from the price oracle
  *   - online / degraded / offline status dot (top-right)
  *   - "Hire Agent" CTA that opens task submission pre-filled with this agent
@@ -19,6 +23,8 @@ import { Zap } from 'lucide-react'
 import type { AgentRecord } from '../../types/api'
 import { CapabilityBadge } from './CapabilityBadge'
 import { ReputationStars } from './ReputationStars'
+import { ReputationSparkline } from './ReputationSparkline'
+import { useAgentReputation, type ReputationPoint } from '../../hooks/useAgentReputation'
 import { Skeleton } from '../common/Skeleton'
 import styles from './AgentCard.module.css'
 
@@ -36,6 +42,8 @@ export interface AgentCardProps {
   xlmUsdPrice?: number
   /** Render a loading skeleton that mirrors the loaded card's shape. */
   loading?: boolean
+  /** Optional override for the 30-day reputation series (defaults to useAgentReputation). */
+  reputationHistory?: ReputationPoint[]
   /** Optional extra class on the root element. */
   className?: string
 }
@@ -85,12 +93,20 @@ export function AgentCard({
   onHire,
   xlmUsdPrice,
   loading = false,
+  reputationHistory,
   className,
 }: AgentCardProps) {
   const navigate = useNavigate()
   const status = statusKind(agent.status)
   const usdRate = xlmUsdPrice ?? DEFAULT_XLM_USD
   const usd = agent.price * usdRate
+  // The reputation history powers the card sparkline. It is fetched
+  // unconditionally (hook rules) and degrades to the "Not enough data"
+  // placeholder when the series is short or unavailable.
+  const { historyPoints, historyLoading } = useAgentReputation(agent.id, {
+    includeSummary: false,
+  })
+  const sparklinePoints = reputationHistory ?? historyPoints
 
   if (loading) {
     return <AgentCardSkeleton />
@@ -168,6 +184,17 @@ export function AgentCard({
           <span className={styles.metricLabel}>Reputation</span>
           <ReputationStars value={agent.reputation} />
         </div>
+      </div>
+
+      <div
+        className={styles.sparklineRow}
+        data-testid={`agent-card-sparkline-${agent.id}`}
+      >
+        {historyLoading ? (
+          <Skeleton width="7.5rem" height="2rem" />
+        ) : (
+          <ReputationSparkline points={sparklinePoints} agentName={agent.name} />
+        )}
       </div>
 
       <button
