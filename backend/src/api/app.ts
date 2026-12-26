@@ -44,6 +44,7 @@ import { createAgentDb, getAgentDb } from "../db/agents";
 import { excludeBannedAgents } from "../services/adminPlatform";
 import { createAgentOnboardingRouter, type AgentOnboardingOptions } from "./routes/agentOnboarding";
 import { healthRouter } from "./routes/health";
+import { statusRouter } from "./routes/status";
 import { metricsRouter } from "./routes/metrics";
 import { createStatsRouter } from "./routes/stats";
 import { createReconciliationRouter, type ReconciliationRouterOptions } from "./routes/reconciliation";
@@ -271,6 +272,9 @@ export function createApp(opts: AppOptions = {}): {
 
   // ── Health routes ───────────────────────────────────────────────────────────
   app.use("/health", publicLimiter.middleware, healthRouter);
+
+  // ── Public system status (Issue #1022) ──────────────────────────────────────
+  app.use("/api/status", publicLimiter.middleware, statusRouter);
 
   // ── Metrics routes ────────────────────────────────────────────────────────
   app.use("/metrics", metricsRouter);
