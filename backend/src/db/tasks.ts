@@ -81,6 +81,15 @@ export interface ExpiredTaskResult {
   resultArchiveKey?: string | null;
 }
 
+/** A task the cleanup sweep transitioned from `running` to `failed`. */
+export interface TimedOutTask {
+  id: string;
+  /** Submitter wallet — escrow refunds are addressed to this key. */
+  walletPublicKey: string;
+  /** How long the task had been running before the sweep failed it, in ms. */
+  stuckMs: number;
+}
+
 export interface TaskListOptions {
   status?: string;
   q?: string;
@@ -134,6 +143,17 @@ export interface TaskDb {
   getEventHistory(taskId: string): TaskEvent[];
   failRunningTasks(): void;
   interruptRunningNodes(): void;
+  /**
+   * Tasks still in `running` whose last update predates `beforeIso`.
+   * Used by the scheduled cleanup job to detect abandoned work.
+   */
+  listStuckRunning(beforeIso: string): Task[];
+  /**
+   * Transition every stuck running task to `failed` with the given reason:
+   * unfinished DAG nodes are marked failed, and a `task_timed_out` event row
+   * is recorded in `task_events`. Returns the tasks that were cleaned up.
+   */
+  failStuckRunningTasks(beforeIso: string, reason: string, nowIso?: string): TimedOutTask[];
   insertQualityScore(record: QualityScoreRecord): void;
   listQualityScores(agentId?: string, limit?: number, since?: string): QualityScoreRecord[];
 }
@@ -412,6 +432,85 @@ export function createTaskDb(db: Database.Database): TaskDb {
           task.id
         );
       }
+    },
+
+    listStuckRunning(beforeIso: string): Task[] {
+      const rows = db
+        .prepare(
+          `SELECT * FROM tasks WHERE status = 'running' AND updatedAt < ? ORDER BY createdAt ASC`,
+        )
+        .all(beforeIso) as any[];
+      return rows.map(taskFromRow);
+    },
+
+    failStuckRunningTasks(beforeIso: string, reason: string, nowIso?: string): TimedOutTask[] {
+      const now = nowIso ?? new Date().toISOString();
+      const rows = db
+        .prepare(
+          `SELECT id, walletPublicKey, dagJson, updatedAt FROM tasks
+           WHERE status = 'running' AND updatedAt < ?
+           ORDER BY createdAt ASC`,
+        )
+        .all(beforeIso) as Array<{
+        id: string;
+        walletPublicKey: string;
+        dagJson: string;
+        updatedAt: string;
+      }>;
+
+      if (rows.length === 0) return [];
+
+      const updateTask = db.prepare(
+        `UPDATE tasks SET status = 'failed', dagJson = ?, updatedAt = ?
+         WHERE id = ? AND status = 'running'`,
+      );
+      const insertEvent = db.prepare(
+        `INSERT INTO task_events (taskId, type, nodeId, payload, timestamp)
+         VALUES (?, 'task_timed_out', NULL, ?, ?)`,
+      );
+
+      const cleaned: TimedOutTask[] = [];
+      const sweep = db.transaction(() => {
+        for (const row of rows) {
+          let dag: DAGNode[] = [];
+          try {
+            dag = JSON.parse(row.dagJson) ?? [];
+          } catch {
+            dag = [];
+          }
+          for (const node of dag) {
+            if (node.status === "running" || node.status === "pending") {
+              node.status = "failed";
+              node.error = reason;
+            }
+          }
+
+          // Re-check status inside the transaction so a task that finished
+          // between the SELECT and the UPDATE is never failed retroactively.
+          const changed = updateTask.run(JSON.stringify(dag), now, row.id).changes;
+          if (!changed) continue;
+
+          const stuckMs = Date.parse(now) - Date.parse(row.updatedAt);
+          try {
+            insertEvent.run(
+              row.id,
+              JSON.stringify({ reason, stuckMs }),
+              now,
+            );
+          } catch (err) {
+            logger.warn({ taskId: row.id, err }, "failed to record task_timed_out event");
+          }
+
+          cleaned.push({
+            id: row.id,
+            walletPublicKey: row.walletPublicKey,
+            stuckMs: Number.isFinite(stuckMs) ? Math.max(0, stuckMs) : 0,
+          });
+        }
+      });
+      sweep();
+
+      return cleaned;
     },
 
     insertQualityScore(record: QualityScoreRecord): void {

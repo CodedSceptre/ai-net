@@ -29,8 +29,13 @@ const meta: Meta<typeof DAGVisualization> = {
     layout: 'fullscreen',
     docs: {
       description: {
-        component:
+        component: [
           'Interactive ReactFlow DAG visualizer for task execution graphs. Click a node to open the detail side panel.',
+          '',
+          '### Accessibility Notes (WCAG 2.1 AA)',
+          '- Interactive nodes expose accessible labels and keyboard selection per [WCAG 2.1.1 Keyboard](https://www.w3.org/WAI/WCAG21/Understanding/keyboard.html) and [WCAG 4.1.2 Name, Role, Value](https://www.w3.org/WAI/WCAG21/Understanding/name-role-value.html).',
+          '- **Known non-critical limitation**: Third-party `reactflow` canvas edges do not announce graph topology natively to screen readers; pair with a text/list fallback when rendering full task pages per [WCAG 1.1.1 Non-text Content](https://www.w3.org/WAI/WCAG21/Understanding/non-text-content.html) and [WCAG 1.3.1 Info and Relationships](https://www.w3.org/WAI/WCAG21/Understanding/info-and-relationships.html).',
+        ].join('\n'),
       },
     },
   },

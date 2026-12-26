@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-net-frontend
+  labels:
+    app: ai-net-frontend
+    app.kubernetes.io/name: ai-net-frontend
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-net-frontend
+  template:
+    metadata:
+      labels:
+        app: ai-net-frontend
+        app.kubernetes.io/name: ai-net-frontend
+        app.kubernetes.io/part-of: ai-net
+        app.kubernetes.io/environment: dev
+    spec:
+      containers:
+        - name: frontend
+          image: ai-net-frontend:dev
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 80
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-net-frontend
+  labels:
+    app: ai-net-frontend
+    app.kubernetes.io/name: ai-net-frontend
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-net-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

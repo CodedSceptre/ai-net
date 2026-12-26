@@ -1,0 +1,34 @@
+/* ReputationSparkline — 30-day agent reputation trend (issue #950) */
+
+.placeholder {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-style: italic;
+  white-space: nowrap;
+}
+
+.sparkline {
+  display: block;
+  overflow: visible;
+}
+
+.trendUp {
+  color: var(--status-success, #22c55e);
+}
+
+.trendDown {
+  color: var(--status-danger, #ef4444);
+}
+
+.trendFlat {
+  color: var(--text-muted, #94a3b8);
+}
+
+.point {
+  transition: r 0.12s ease;
+}
+
+.point:hover {
+  r: 3;
+}

@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-net-backend
+  labels:
+    app: ai-net-backend
+    app.kubernetes.io/name: ai-net-backend
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ai-net-backend
+  template:
+    metadata:
+      labels:
+        app: ai-net-backend
+        app.kubernetes.io/name: ai-net-backend
+        app.kubernetes.io/part-of: ai-net
+        app.kubernetes.io/environment: dev
+    spec:
+      securityContext:
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: ai-net-backend:dev
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: development
+            - name: PORT
+              value: "3000"
+            - name: DATABASE_URL
+              value: /tmp/ai-net-dev.db
+            - name: DB_BACKUP_DIR
+              value: /tmp/backups
+            - name: STELLAR_NETWORK
+              value: testnet
+            - name: STELLAR_HORIZON_URL
+              value: https://horizon-testnet.stellar.org
+            - name: SOROBAN_RPC_URL
+              value: https://soroban-testnet.stellar.org
+            - name: SKIP_STELLAR_ACCOUNT_VERIFY
+              value: "true"
+            - name: VENICE_API_KEY
+              value: local-development-key
+            - name: CACHE_DRIVER
+              value: redis
+            - name: REDIS_URL
+              value: redis://redis:6379
+            - name: ALLOWED_ORIGINS
+              value: http://localhost:5173
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            capabilities:
+              drop:
+                - ALL
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-net-backend
+  labels:
+    app: ai-net-backend
+    app.kubernetes.io/name: ai-net-backend
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-net-backend
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

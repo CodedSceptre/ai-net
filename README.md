@@ -153,6 +153,7 @@ docker compose up -d
 ### Manual / Local Prerequisites
 
 - Node.js >= 20
+- Rust >= 1.91.0 (enforced MSRV via `rust-version` in `smart-contracts/Cargo.toml` and verified in CI by `.github/workflows/smart-contracts.yml`) with the `wasm32v1-none` target (`rustup target add wasm32v1-none`)
 - Docker & Docker Compose
 - A Stellar testnet account ([create one](https://laboratory.stellar.org/#account-creator))
 - Venice AI API key ([get one](https://venice.ai))

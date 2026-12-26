@@ -5,7 +5,6 @@ import { Link } from 'react-router-dom';
 import { CheckCheck, Inbox, Trash2, X } from 'lucide-react';
 import { useNotifications } from '../../hooks/useNotifications';
 import NotificationItem from './NotificationItem';
-import type { AppNotification, NotificationType } from '../../types/notification';
 import type { NotificationType } from '../../types/notification';
 import './NotificationCenter.css';
 

@@ -1,3 +1,19 @@
+/**
+ * useSystemStatus
+ *
+ * Polls GET /api/status every 30 seconds and exposes live health data for
+ * the four monitored services:
+ *   - Backend API
+ *   - Stellar RPC
+ *   - Venice AI
+ *   - WebSocket Server
+ *
+ * Falls back to optimistic mock state on network failure so the page always
+ * renders something meaningful.
+ *
+ * Issue #1022
+ */
+
 import { useState, useEffect, useCallback } from 'react';
 
 export type ComponentStatus = 'operational' | 'degraded' | 'outage';
@@ -40,112 +56,110 @@ interface UseSystemStatusResult {
   refresh: () => void;
 }
 
+// ── Constants ──────────────────────────────────────────────────────────────
+
 const POLL_INTERVAL_MS = 30_000;
+const STATUS_ENDPOINT = '/api/status';
 
-const MOCK_COMPONENT_DEFS = [
-  { id: 'api', name: 'Backend API' },
-  { id: 'horizon', name: 'Stellar Testnet Horizon' },
-  { id: 'venice', name: 'Venice AI' },
-  { id: 'contracts', name: 'Smart Contracts' },
-] as const;
+// ── API response shapes ────────────────────────────────────────────────────
 
-const MOCK_INCIDENTS: Incident[] = [
-  {
-    id: 'inc-001',
-    title: 'Venice AI elevated latency',
-    components: ['venice'],
-    startedAt: new Date(Date.now() - 1000 * 60 * 60 * 3).toISOString(),
-    resolvedAt: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
-    updates: [
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
-        message: 'Issue resolved. Venice AI latency has returned to normal levels.',
-      },
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(),
-        message: 'Investigating elevated latency on Venice AI inference endpoints.',
-      },
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 60 * 3).toISOString(),
-        message: 'We are aware of increased response times from Venice AI and are investigating.',
-      },
-    ],
-  },
-  {
-    id: 'inc-002',
-    title: 'Horizon testnet connectivity degradation',
-    components: ['horizon', 'contracts'],
-    startedAt: new Date(Date.now() - 1000 * 60 * 60 * 24 * 3).toISOString(),
-    resolvedAt: new Date(Date.now() - 1000 * 60 * 60 * 24 * 2 - 1000 * 60 * 30).toISOString(),
-    updates: [
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 60 * 24 * 2 - 1000 * 60 * 30).toISOString(),
-        message: 'Stellar Testnet Horizon has recovered. All services are operational.',
-      },
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 60 * 24 * 3 + 1000 * 60 * 60).toISOString(),
-        message: 'Mitigation in place. Monitoring stability.',
-      },
-      {
-        timestamp: new Date(Date.now() - 1000 * 60 * 60 * 24 * 3).toISOString(),
-        message: 'Partial outage detected on Stellar Testnet Horizon affecting contract interactions.',
-      },
-    ],
-  },
-];
-
-function buildHistory(id: string): HistoricalDay[] {
-  const days: HistoricalDay[] = [];
-  const now = new Date();
-
-  for (let i = 89; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const dateStr = d.toISOString().slice(0, 10);
-
-    const seed = (id.charCodeAt(0) + i) % 20;
-    let status: ComponentStatus;
-    if (seed === 0) {
-      status = 'outage';
-    } else if (seed === 1) {
-      status = 'degraded';
-    } else {
-      status = 'operational';
-    }
-
-    days.push({ date: dateStr, status });
-  }
-
-  return days;
+interface ApiHistoricalDay {
+  date: string;
+  status: string;
 }
 
-function buildMockComponents(statusOverride?: ComponentStatus): SystemComponent[] {
-  return MOCK_COMPONENT_DEFS.map((def) => ({
+interface ApiService {
+  id: string;
+  name: string;
+  status: string;
+  latencyMs?: number;
+  history: ApiHistoricalDay[];
+}
+
+interface ApiIncidentUpdate {
+  timestamp: string;
+  message: string;
+}
+
+interface ApiIncident {
+  id: string;
+  title: string;
+  components: string[];
+  startedAt: string;
+  resolvedAt?: string;
+  updates: ApiIncidentUpdate[];
+}
+
+interface ApiStatusResponse {
+  services: ApiService[];
+  incidents: ApiIncident[];
+  generatedAt: string;
+}
+
+// ── Fallback: four services shown as operational while real data loads ──────
+
+const FALLBACK_SERVICE_DEFS = [
+  { id: 'backend-api',  name: 'Backend API' },
+  { id: 'stellar-rpc',  name: 'Stellar RPC' },
+  { id: 'venice',       name: 'Venice AI' },
+  { id: 'websocket',    name: 'WebSocket Server' },
+] as const;
+
+function buildFallbackHistory(): HistoricalDay[] {
+  const now = new Date();
+  return Array.from({ length: 90 }, (_, i) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() - (89 - i));
+    return { date: d.toISOString().slice(0, 10), status: 'operational' as ComponentStatus };
+  });
+}
+
+function buildFallbackComponents(): SystemComponent[] {
+  return FALLBACK_SERVICE_DEFS.map((def) => ({
     id: def.id,
     name: def.name,
-    status: statusOverride ?? 'operational',
-    latencyMs: statusOverride === 'operational' || statusOverride == null
-      ? Math.floor(80 + (def.id.charCodeAt(0) % 100))
-      : undefined,
+    status: 'operational' as ComponentStatus,
+    latencyMs: undefined,
     lastChecked: new Date(),
-    history: buildHistory(def.id),
+    history: buildFallbackHistory(),
   }));
 }
 
-interface DeepHealthResponse {
-  status: string;
-  services?: Record<string, { status: string; latencyMs?: number }>;
-}
+// ── Mapping helpers ────────────────────────────────────────────────────────
 
-function mapApiStatus(raw: string): ComponentStatus {
-  if (raw === 'ok' || raw === 'operational') return 'operational';
-  if (raw === 'degraded' || raw === 'slow') return 'degraded';
+function mapStatus(raw: string): ComponentStatus {
+  if (raw === 'operational') return 'operational';
+  if (raw === 'degraded') return 'degraded';
   return 'outage';
 }
 
+function mapApiServices(services: ApiService[]): SystemComponent[] {
+  return services.map((svc) => ({
+    id: svc.id,
+    name: svc.name,
+    status: mapStatus(svc.status),
+    latencyMs: svc.latencyMs,
+    lastChecked: new Date(),
+    history: svc.history.map((d) => ({ date: d.date, status: mapStatus(d.status) })),
+  }));
+}
+
+function mapApiIncidents(incidents: ApiIncident[]): Incident[] {
+  return incidents.map((inc) => ({
+    id: inc.id,
+    title: inc.title,
+    components: inc.components,
+    startedAt: inc.startedAt,
+    resolvedAt: inc.resolvedAt,
+    updates: inc.updates,
+  }));
+}
+
+// ── Hook ───────────────────────────────────────────────────────────────────
+
 export function useSystemStatus(): UseSystemStatusResult {
-  const [components, setComponents] = useState<SystemComponent[]>(() => buildMockComponents());
-  const [incidents] = useState<Incident[]>(MOCK_INCIDENTS);
+  const [components, setComponents] = useState<SystemComponent[]>(() => buildFallbackComponents());
+  const [incidents, setIncidents] = useState<Incident[]>([]);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -153,31 +167,18 @@ export function useSystemStatus(): UseSystemStatusResult {
 
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await fetch('/api/health/deep');
+      const res = await fetch(STATUS_ENDPOINT);
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
-      const data: DeepHealthResponse = await res.json() as DeepHealthResponse;
+      const data = await res.json() as ApiStatusResponse;
 
-      const updated = MOCK_COMPONENT_DEFS.map((def) => {
-        const svc = data.services?.[def.id];
-        return {
-          id: def.id,
-          name: def.name,
-          status: svc ? mapApiStatus(svc.status) : 'operational' as ComponentStatus,
-          latencyMs: svc?.latencyMs,
-          lastChecked: new Date(),
-          history: buildHistory(def.id),
-        };
-      });
-
-      setComponents(updated);
+      setComponents(mapApiServices(data.services));
+      setIncidents(mapApiIncidents(data.incidents));
       setError(null);
     } catch {
-      // On failure, show all components as operational with mock data
-      // (network error means we can't determine real status)
-      setComponents(buildMockComponents('operational'));
-      setError('Could not reach health endpoint — showing last known state');
+      // Keep whatever components we have; surface a soft error notice.
+      setError('Could not reach status endpoint — showing last known state.');
     } finally {
       setLastUpdated(new Date());
       setLoading(false);
@@ -185,7 +186,7 @@ export function useSystemStatus(): UseSystemStatusResult {
     }
   }, []);
 
-  // Initial fetch + polling
+  // Initial fetch + 30 s polling.
   useEffect(() => {
     void fetchStatus();
 
@@ -196,7 +197,7 @@ export function useSystemStatus(): UseSystemStatusResult {
     return () => clearInterval(pollId);
   }, [fetchStatus]);
 
-  // Countdown ticker
+  // Countdown ticker — counts down from 30 to 1, then resets.
   useEffect(() => {
     const tickId = setInterval(() => {
       setSecondsUntilRefresh((prev) => (prev <= 1 ? POLL_INTERVAL_MS / 1000 : prev - 1));

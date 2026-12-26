@@ -1,12 +1,15 @@
 # cargo-audit configuration for ai-net smart-contracts
 # See: https://docs.rs/cargo-audit/latest/cargo_audit/config/struct.AuditConfig.html
 #
-# This file is used by `cargo audit` (standalone advisory check).
-# For the full supply-chain policy (licenses, bans, sources) see deny.toml.
+# Baseline reviewed 2026-12-22: no advisories are waived.
+# Any future exception must include an advisory ID, a rationale, and an
+# explicit expiry date in its inline comment. Remove or re-review it by then.
 #
-# To acknowledge a known/accepted advisory, add it to [advisories].ignore
-# with a rationale comment AND an expiry date. Revisit before every release
-# and whenever a fix becomes available.
+# Example:
+# [advisories]
+# ignore = [
+#   "RUSTSEC-YYYY-NNNN", # expires YYYY-MM-DD: <package and rationale>
+# ]
 
 [advisories]
 # Format: "RUSTSEC-YYYY-NNNN"  # <package>: <rationale>  [expires: YYYY-MM-DD]

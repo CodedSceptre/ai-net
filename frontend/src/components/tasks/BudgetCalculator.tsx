@@ -1,7 +1,6 @@
 import React, { useState, useCallback } from 'react';
 import { AlertTriangle, Lock, Calculator } from 'lucide-react';
 import { useBudgetEstimate } from '../../hooks/useBudgetEstimate';
-import type { AgentPreference } from '../../types/api';
 import styles from './BudgetCalculator.module.css';
 
 export interface BudgetCalculatorValues {

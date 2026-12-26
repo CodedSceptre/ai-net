@@ -13,6 +13,7 @@ import { AppError } from "../errors";
 import { getConfig } from "../config";
 import { SequenceNumberManager } from "../payment/sequenceManager";
 import { metricsService } from "./metrics";
+import { withHorizonRetry } from "../utils/horizonRetry";
 
 export interface TransactionResult {
   hash: string;
@@ -46,13 +47,6 @@ function statusOf(error: any): number | undefined {
 function isSequenceConflict(error: any): boolean {
   const transactionCode = error?.response?.data?.extras?.result_codes?.transaction;
   return transactionCode === "tx_bad_seq" || /tx_bad_seq|bad sequence/i.test(String(error?.message ?? ""));
-}
-
-function isRetryable(error: any): boolean {
-  const message = String(error?.message ?? "");
-  const status = statusOf(error);
-  return status === 429 || status === 504 || message.includes("TIMEOUT") ||
-    message.includes("TOO_MANY_REQUESTS") || message.includes("504") || message.includes("429");
 }
 
 function mapStellarError(error: unknown): StellarServiceError {
@@ -135,7 +129,7 @@ export class StellarService {
     const submit = async (): Promise<{ hash: string; success: boolean }> => {
       for (let retry = 0; ; retry += 1) {
         try {
-          const response = await this.withHorizonRetry(() => this.server.submitTransaction(transaction), true);
+          const response = await withHorizonRetry(() => this.server.submitTransaction(transaction), { jitter: true });
           if (!response.hash) {
             throw new StellarServiceError("Stellar Horizon accepted the request without returning a transaction hash", 502, "STELLAR_INVALID_RESPONSE");
           }
@@ -170,7 +164,7 @@ export class StellarService {
 
   async getAccountBalance(publicKey: string): Promise<number> {
     try {
-      const account = await this.server.loadAccount(publicKey);
+      const account = await withHorizonRetry(() => this.server.loadAccount(publicKey));
       const balances = account["balances"] as Array<{ asset_type?: string; balance?: string }> | undefined;
       const nativeBalance = balances?.find((balance) => balance.asset_type === "native");
       return Number(nativeBalance?.balance ?? 0);
@@ -197,7 +191,7 @@ export class StellarService {
   }
 
   private async buildFromPlan(plan: TransactionPlan): Promise<Transaction> {
-    const account = await this.withHorizonRetry(() => this.server.loadAccount(plan.from.publicKey()));
+    const account = await withHorizonRetry(() => this.server.loadAccount(plan.from.publicKey()));
     let builder = new TransactionBuilder(account as any, {
       fee: BASE_FEE,
       networkPassphrase: this.networkPassphrase,
@@ -207,27 +201,5 @@ export class StellarService {
     const transaction = builder.setTimeout(30).build();
     transaction.sign(plan.from);
     return transaction;
-  }
-
-  private async withHorizonRetry<T>(operation: () => Promise<T>, stopOnSequenceConflict = false): Promise<T> {
-    const maxAttempts = 5;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await operation();
-      } catch (error) {
-        if (stopOnSequenceConflict && isSequenceConflict(error)) throw error;
-        if (!isRetryable(error) || attempt + 1 >= maxAttempts) {
-          if (isRetryable(error)) {
-            throw new StellarServiceError(
-              `Stellar Horizon unavailable after ${maxAttempts} attempts`,
-              503,
-              "STELLAR_HORIZON_UNAVAILABLE",
-            );
-          }
-          throw error;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt));
-      }
-    }
   }
 }
