@@ -1,24 +1,4 @@
-/**
- * ConfirmDialog
- *
- * Accessible confirmation dialog for destructive actions.
- *
- * Supports two prop APIs that existing call sites rely on:
- *  - `open` + `consequence` (page-level dialogs, see AgentDetailModal)
- *  - `isOpen` + `risk` / `confirmString` (imperative hook, see useConfirmDialog)
- *
- * Keyboard behaviour:
- *  - Escape   → dismisses (calls onCancel)
- *  - Enter    → confirms, except for high-risk dialogs where the user must
- *               type the confirmation string first (safe default)
- *  - Tab      → cycles focus within dialog (focus trap)
- *
- * Focus behaviour:
- *  - On open, focus moves into the dialog (Cancel receives initial focus)
- *  - On close, focus returns to the element that opened the dialog
- */
-
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle } from 'lucide-react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -27,77 +7,103 @@ import styles from './ConfirmDialog.module.css';
 export type RiskLevel = 'low' | 'medium' | 'high';
 
 export interface ConfirmDialogProps {
-  /** Whether the dialog is visible (page-level API). */
+  /** Whether the dialog is visible. Alias of {@link ConfirmDialogProps.isOpen}, kept for existing call sites. */
   open?: boolean;
-  /** Whether the dialog is visible (imperative-hook API). */
+  /** Whether the dialog is visible. Takes precedence over {@link ConfirmDialogProps.open}. */
   isOpen?: boolean;
-  /** Short title displayed in the dialog heading. */
+  /** Short title displayed in the dialog heading */
   title: string;
-  /** Main explanation of what the action does. */
+  /** Main explanation of what the action does */
   description: string;
-  /** Explicit consequence statement (shown in the warning box). */
+  /** Explicit consequence statement (rendered in a warning box) */
   consequence?: string;
-  /** Label for the dismiss button (default: 'Cancel'). */
-  cancelLabel?: string;
-  /** Label for the confirm button (default: 'Confirm'). */
+  /** Label for the primary destructive button (default: 'Confirm') */
   confirmLabel?: string;
-  /** Risk tier — 'high' requires typing the confirmation string. */
+  /** Label for the dismiss button (default: 'Cancel') */
+  cancelLabel?: string;
+  /** Visual severity of the dialog. Drives icon, border tint and confirm button colour. */
   risk?: RiskLevel;
-  /** Required for high-risk dialogs: the exact string the user must type. */
+  /** Required for high-risk dialogs: the exact string the user must type to unlock confirm. */
   confirmString?: string;
-  /** Called when the user explicitly confirms the action. */
+  /** Extra content rendered between the description and the action row (e.g. a reason textarea). */
+  children?: React.ReactNode;
+  /** Disables the confirm button in addition to the high-risk typing gate. */
+  confirmDisabled?: boolean;
+  /** Shows the confirm button in a busy state and disables both actions. */
+  confirmBusy?: boolean;
+  /** Called when the user explicitly confirms the action */
   onConfirm: () => void;
-  /** Called when the dialog is dismissed (Cancel or Escape). */
+  /** Called when the dialog is dismissed (Cancel, Escape or backdrop click) */
   onCancel: () => void;
 }
 
-const RISK_ICON: Record<RiskLevel, React.ReactNode> = {
-  low: <AlertTriangle size={18} aria-hidden="true" />,
-  medium: <AlertTriangle size={18} aria-hidden="true" />,
-  high: <AlertTriangle size={18} aria-hidden="true" />,
-};
-
-const confirmButtonClass = (risk: RiskLevel): string =>
-  risk === 'high'
-    ? styles.confirmHigh
-    : risk === 'medium'
-      ? styles.confirmMedium
-      : styles.confirmLow;
-
+/**
+ * Accessible confirmation dialog for destructive actions.
+ *
+ * Keyboard behaviour:
+ *  - Escape → cancels (calls onCancel)
+ *  - Enter  → confirms, unless the high-risk typing gate is still locked or
+ *             focus is inside a textarea (multi-line input)
+ *  - Tab    → cycles focus within the dialog (focus trap)
+ *
+ * Focus behaviour (via useFocusTrap):
+ *  - On open, focus moves to the first focusable element — the type-to-confirm
+ *    input for high-risk dialogs, the Cancel button otherwise (safe default)
+ *  - On close, focus returns to the element that had focus when it opened
+ *
+ * Rendering: portals to document.body so nested overlays (e.g. an open agent
+ * detail modal) never clip it.
+ */
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   open,
   isOpen,
   title,
   description,
   consequence,
-  cancelLabel = 'Cancel',
   confirmLabel = 'Confirm',
-  risk = 'low',
+  cancelLabel = 'Cancel',
+  risk = 'medium',
   confirmString = 'CONFIRM',
+  children,
+  confirmDisabled = false,
+  confirmBusy = false,
   onConfirm,
   onCancel,
 }) => {
-  const visible = open ?? isOpen ?? false;
+  const visible = isOpen ?? open ?? false;
   const [typedValue, setTypedValue] = useState('');
   const dialogRef = useFocusTrap<HTMLDivElement>(visible);
 
   const isHighRisk = risk === 'high';
-  const confirmDisabled = isHighRisk && typedValue !== confirmString;
+  const typedGateSatisfied = !isHighRisk || typedValue === confirmString;
+  const confirmBlocked =
+    confirmBusy || confirmDisabled || !typedGateSatisfied;
 
-  // Reset typed value whenever the dialog opens/closes.
+  const titleId = useId();
+  const descId = useId();
+
+  // Reset the typed confirmation whenever the dialog opens/closes.
   useEffect(() => {
     if (!visible) setTypedValue('');
   }, [visible]);
 
-  // ESC → cancel; Enter → confirm (non-high-risk only).
+  // Escape → cancel; Enter → confirm (gated, see component docs).
   useEffect(() => {
     if (!visible) return;
 
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         onCancel();
-      } else if (e.key === 'Enter' && !isHighRisk) {
+        return;
+      }
+      if (e.key !== 'Enter') return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === 'TEXTAREA') return;
+
+      if (!confirmBlocked) {
         e.preventDefault();
         onConfirm();
       }
@@ -105,7 +111,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 
     document.addEventListener('keydown', handler, true);
     return () => document.removeEventListener('keydown', handler, true);
-  }, [visible, isHighRisk, onConfirm, onCancel]);
+  }, [visible, confirmBlocked, onConfirm, onCancel]);
 
   if (!visible) return null;
 
@@ -113,30 +119,30 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
     <div
       className={styles.backdrop}
       data-testid="confirm-dialog-backdrop"
-      data-modal-backdrop="true"
       onClick={onCancel}
+      role="presentation"
     >
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="cd-title"
-        aria-describedby="cd-desc"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
         className={`${styles.dialog} ${styles[risk]}`}
-        data-testid="confirm-dialog"
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
+        data-testid="confirm-dialog"
       >
         <div className={styles.header}>
-          <span className={styles.riskIcon} aria-hidden="true">
-            {RISK_ICON[risk]}
+          <span className={styles.iconWrap} aria-hidden="true">
+            <AlertTriangle size={20} />
           </span>
-          <h2 id="cd-title" className={styles.title}>
+          <h2 id={titleId} className={styles.title}>
             {title}
           </h2>
         </div>
 
-        <p id="cd-desc" className={styles.description}>
+        <p id={descId} className={styles.description}>
           {description}
         </p>
 
@@ -146,13 +152,15 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </p>
         )}
 
+        {children && <div className={styles.customContent}>{children}</div>}
+
         {isHighRisk && (
           <div className={styles.typeConfirm}>
-            <label htmlFor="cd-confirm-input" className={styles.typeLabel}>
+            <label htmlFor="confirm-dialog-typed-input" className={styles.typeLabel}>
               Type <strong>{confirmString}</strong> to continue
             </label>
             <input
-              id="cd-confirm-input"
+              id="confirm-dialog-typed-input"
               type="text"
               value={typedValue}
               onChange={(e) => setTypedValue(e.target.value)}
@@ -170,20 +178,20 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
             type="button"
             className={styles.cancelBtn}
             onClick={onCancel}
+            disabled={confirmBusy}
             data-testid="confirm-dialog-cancel"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
-            className={`${styles.confirmBtn} ${confirmButtonClass(risk)}`}
+            className={`${styles.confirmBtn} ${styles[`confirm${risk.charAt(0).toUpperCase() + risk.slice(1)}`]}`}
             onClick={onConfirm}
-            data-confirm="true"
-            disabled={confirmDisabled}
-            aria-disabled={confirmDisabled}
+            disabled={confirmBlocked}
+            aria-disabled={confirmBlocked}
             data-testid="confirm-dialog-confirm"
           >
-            {confirmLabel}
+            {confirmBusy ? `${confirmLabel}…` : confirmLabel}
           </button>
         </div>
       </div>

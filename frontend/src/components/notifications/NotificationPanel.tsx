@@ -1,10 +1,11 @@
-import ModalFocusTrap from '../common/ModalFocusTrap';
 import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link } from 'react-router-dom';
 import { CheckCheck, Inbox, Trash2, X } from 'lucide-react';
 import { useNotifications } from '../../hooks/useNotifications';
+import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import NotificationItem from './NotificationItem';
+import ModalFocusTrap from '../common/ModalFocusTrap';
 import type { NotificationType } from '../../types/notification';
 import './NotificationCenter.css';
 
@@ -48,9 +49,23 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
   onClose,
   anchorRef,
 }) => {
-  const { notifications, unreadCount, markAsRead, markAllAsRead, clearAll } = useNotifications();
+  const { notifications, unreadCount, markAsRead, markAllRead, clearAll } = useNotifications();
+  const { confirm, isConfirmOpen, ConfirmDialogHost } = useConfirmDialog();
   const [activeTab, setActiveTab] = useState<NotificationFilterTab>('all');
   const panelRef = useRef<HTMLDivElement>(null);
+
+  // Destructive action: clearing every notification requires confirmation.
+  const handleClearAll = useCallback(async () => {
+    const confirmed = await confirm({
+      title: 'Clear all notifications',
+      description: 'You are about to permanently remove every notification from your history.',
+      consequence: 'Cleared notifications cannot be recovered. Future events still arrive normally.',
+      confirmLabel: 'Clear All',
+      cancelLabel: 'Keep Notifications',
+      risk: 'medium',
+    });
+    if (confirmed) clearAll();
+  }, [confirm, clearAll]);
 
   const handleClose = useCallback(() => {
     onClose();
@@ -121,7 +136,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
             aria-hidden="true"
           />
 
-          <ModalFocusTrap>
+          <ModalFocusTrap paused={isConfirmOpen}>
             <motion.div
               ref={panelRef}
               className="notification-panel slide-over"
@@ -151,7 +166,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
                     <button
                       type="button"
                       className="mark-all-read-btn"
-                      onClick={markAllAsRead}
+                      onClick={markAllRead}
                       aria-label="Mark all as read"
                       data-testid="mark-all-read-btn"
                     >
@@ -163,7 +178,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
                     <button
                       type="button"
                       className="clear-all-btn"
-                      onClick={clearAll}
+                      onClick={handleClearAll}
                       aria-label="Clear all notifications"
                       title="Clear all"
                       data-testid="clear-all-btn"
@@ -245,6 +260,7 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
                 data-testid="view-all-notifications-link">
                 View all notifications
               </Link>
+              <ConfirmDialogHost />
             </motion.div>
           </ModalFocusTrap>
         </>

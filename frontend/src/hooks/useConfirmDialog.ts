@@ -1,15 +1,20 @@
-import { useState, useCallback, createElement } from 'react';
-import { ConfirmDialog } from '../components/common/ConfirmDialog';
-import type { RiskLevel } from '../components/common/ConfirmDialog';
+import { useCallback, useState, createElement, type ReactNode } from 'react';
+import { ConfirmDialog, type RiskLevel } from '../components/common/ConfirmDialog';
+
+export type { RiskLevel } from '../components/common/ConfirmDialog';
 
 export interface ConfirmOptions {
   title: string;
   description: string;
+  /** Explicit consequence statement rendered in the dialog's warning box. */
+  consequence?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   risk?: RiskLevel;
   /** For high-risk dialogs: the exact string the user must type. Defaults to "CONFIRM". */
   confirmString?: string;
+  /** Extra content rendered inside the dialog (e.g. a reason textarea). */
+  children?: ReactNode;
 }
 
 interface DialogState extends ConfirmOptions {
@@ -25,7 +30,7 @@ const CLOSED_STATE: DialogState = {
 };
 
 /**
- * Imperative confirmation dialog hook.
+ * Imperative confirmation dialog hook for destructive actions.
  *
  * Usage:
  *   const { confirm, ConfirmDialogHost } = useConfirmDialog();
@@ -34,7 +39,7 @@ const CLOSED_STATE: DialogState = {
  *   return <> ... <ConfirmDialogHost /> </>;
  *
  *   // Trigger imperatively:
- *   const confirmed = await confirm({ title: 'Delete agent?', risk: 'high', ... });
+ *   const confirmed = await confirm({ title: 'Deregister agent?', risk: 'high', ... });
  *   if (confirmed) { ... }
  */
 export function useConfirmDialog() {
@@ -61,9 +66,8 @@ export function useConfirmDialog() {
   }, []);
 
   /**
-   * Render this component once inside your JSX tree. It acts as the mount
-   * point for the portal-based dialog — placing it at the end of a page or
-   * layout component is fine.
+   * Render this component once inside your JSX tree. It portals the dialog to
+   * document.body, so placing it anywhere (page root, modal, panel) is fine.
    */
   const ConfirmDialogHost = useCallback(
     () =>
@@ -71,16 +75,30 @@ export function useConfirmDialog() {
         isOpen: state.isOpen,
         title: state.title,
         description: state.description,
+        consequence: state.consequence,
         confirmLabel: state.confirmLabel,
         cancelLabel: state.cancelLabel,
         risk: state.risk,
         confirmString: state.confirmString,
+        children: state.children,
         onConfirm: handleConfirm,
         onCancel: handleCancel,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.isOpen, state.title, state.description, state.confirmLabel, state.cancelLabel, state.risk, state.confirmString, handleConfirm, handleCancel],
+    [
+      state.isOpen,
+      state.title,
+      state.description,
+      state.consequence,
+      state.confirmLabel,
+      state.cancelLabel,
+      state.risk,
+      state.confirmString,
+      state.children,
+      handleConfirm,
+      handleCancel,
+    ],
   );
 
-  return { confirm, ConfirmDialogHost };
+  return { confirm, ConfirmDialogHost, isConfirmOpen };
 }

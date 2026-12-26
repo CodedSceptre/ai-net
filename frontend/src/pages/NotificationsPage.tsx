@@ -1,10 +1,11 @@
 import React, { useEffect, useState, type KeyboardEvent } from 'react';
-import { Bell, CheckCheck, Trash2, Inbox } from 'lucide-react';
+import { Bell, CheckCheck, Inbox, Trash2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { useNotifications } from '../hooks/useNotifications';
 import NotificationItem from '../components/notifications/NotificationItem';
 import { notificationService } from '../services/notificationService';
 import type { NotificationCategory } from '../types/notification';
+import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import '../components/notifications/NotificationCenter.css';
 
 const CATEGORY_TABS: Array<{ id: NotificationCategory; label: string }> = [
@@ -27,7 +28,7 @@ function getStoredWalletPublicKey(): string | null {
  *
  * Displays all notifications with read/unread differentiation, category filter
  * tabs (All / Tasks / Payments / Agents), mark-all-as-read and clear-all
- * controls, and the optional browser push permission banner.
+ * controls (gated behind ConfirmDialog), and the optional browser push permission banner.
  */
 export const NotificationsPage: React.FC = () => {
   const {
@@ -43,19 +44,25 @@ export const NotificationsPage: React.FC = () => {
     isLoading,
   } = useNotifications();
 
+  const { confirm, ConfirmDialogHost } = useConfirmDialog();
+
+  // Push permission prompt banner state
   const [showPermissionBanner, setShowPermissionBanner] = useState(false);
   const publicKey = getStoredWalletPublicKey();
 
   useEffect(() => {
+    const publicKey =
+      localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
     if (!publicKey) return;
     setShowPermissionBanner(notificationService.shouldShowPermissionPrompt(publicKey));
-  }, [publicKey]);
+  }, []);
 
   const handleEnablePush = async () => {
     const permission = await notificationService.requestPermission();
     if (permission === 'granted') {
       await notificationService.registerServiceWorker();
     }
+    // Hide banner regardless of outcome — user has made a decision
     if (publicKey) {
       notificationService.dismissPermissionPrompt(publicKey);
     }
@@ -63,6 +70,8 @@ export const NotificationsPage: React.FC = () => {
   };
 
   const handleDismissBanner = () => {
+    const publicKey =
+      localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
     if (publicKey) {
       notificationService.dismissPermissionPrompt(publicKey);
     }
@@ -80,6 +89,19 @@ export const NotificationsPage: React.FC = () => {
         CATEGORY_TABS[(currentIndex - 1 + CATEGORY_TABS.length) % CATEGORY_TABS.length];
       setCategory(prev.id);
     }
+  };
+
+  // Destructive action: clearing the whole history requires confirmation.
+  const handleClearAll = async () => {
+    const confirmed = await confirm({
+      title: 'Clear all notifications',
+      description: 'You are about to permanently remove every notification from your history.',
+      consequence: 'Cleared notifications cannot be recovered. Future events still arrive normally.',
+      confirmLabel: 'Clear All',
+      cancelLabel: 'Keep Notifications',
+      risk: 'medium',
+    });
+    if (confirmed) clearAll();
   };
 
   return (
@@ -160,7 +182,7 @@ export const NotificationsPage: React.FC = () => {
             <button
               type="button"
               className="clear-all-btn"
-              onClick={clearAll}
+              onClick={handleClearAll}
               aria-label="Clear all notifications"
               title="Clear all"
               data-testid="clear-all-btn"
@@ -248,6 +270,7 @@ export const NotificationsPage: React.FC = () => {
           </div>
         )}
       </div>
+      <ConfirmDialogHost />
     </main>
   );
 };

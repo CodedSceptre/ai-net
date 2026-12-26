@@ -7,13 +7,15 @@
  * and auto-refresh every 30 seconds.
  */
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { ArrowDownUp, Check, ChevronDown, Filter, LayoutGrid, List, Plus, Users, X } from 'lucide-react'
 
 import ModalFocusTrap from '../components/common/ModalFocusTrap'
 import { useInfiniteAgents } from '../hooks/useInfiniteAgents'
+import { deregisterAgent } from '../services/api'
+import { useToast } from '../hooks/useToast'
 import { useAgentFilters } from '../hooks/useAgentFilters'
 import { AgentCardSkeleton as AgentCardSkeletonCompact } from '../components/agents/AgentCardSkeleton'
 import { AgentTable } from '../components/agents/AgentTable'
@@ -162,7 +164,27 @@ function AgentsPage() {
 
   const error = isError ? 'Failed to load agents' : null
 
+  const { showToast } = useToast()
   const [selected, setSelected] = useState<AgentRecord | null>(null)
+
+  // Destructive action: the shared ConfirmDialog inside AgentDetailModal
+  // gates this callback — it only runs after the user explicitly confirms.
+  const handleDeregister = useCallback(
+    async (agentId: string) => {
+      try {
+        await deregisterAgent(agentId)
+        showToast(
+          t('agent.deregisterToast.success', { defaultValue: 'Agent deregistered from the network' }),
+          'success',
+        )
+        refresh()
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to deregister agent'
+        showToast(t('agent.deregisterToast.error', { defaultValue: message }), 'error')
+      }
+    },
+    [refresh, showToast, t],
+  )
 
   // Quiet 30-second background poll so new agents appear without flashing the skeleton.
   useEffect(() => {
@@ -771,7 +793,11 @@ function AgentsPage() {
         </>
       )}
 
-      <AgentDetailModal agent={selected} onClose={() => setSelected(null)} />
+      <AgentDetailModal
+        agent={selected}
+        onClose={() => setSelected(null)}
+        onDeregister={handleDeregister}
+      />
     </div>
   )
 }

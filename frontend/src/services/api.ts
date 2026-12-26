@@ -182,3 +182,11 @@ export const getAgentReputationHistory = async (
     true,
   );
 };
+
+/**
+ * Deregisters an agent from the on-chain registry (`DELETE /api/agents/:id`).
+ * Mutating via `request` also invalidates the cached agent/stats SWR keys.
+ */
+export const deregisterAgent = async (id: string): Promise<void> => {
+  await apiClient.delete(`/api/agents/${encodeURIComponent(id)}`);
+};
