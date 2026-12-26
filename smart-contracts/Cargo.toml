@@ -17,6 +17,7 @@ members = [
     "contracts/reputation",
 ]
 resolver = "2"
+rust-version = "1.77"
 
 [workspace.package]
 # Minimum Supported Rust Version (MSRV) enforced by CI (.github/workflows/smart-contracts.yml).
