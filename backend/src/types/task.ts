@@ -51,6 +51,7 @@ export type DAGEventType =
   | "payment_released"
   | "task_completed"
   | "task_failed"
+  | "task_timed_out"
   | "AgentFailedOver"
   | "AgentRecovered"
   | "AgentMarkedOffline"

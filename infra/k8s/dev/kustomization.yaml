@@ -1,0 +1,8 @@
+# Kustomize entry-point for the dev overlay.
+# Applied by: kubectl apply -k infra/k8s/dev/
+# Or via: make dev-up
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - redis.yaml

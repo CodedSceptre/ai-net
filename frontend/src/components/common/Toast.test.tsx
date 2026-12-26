@@ -47,19 +47,19 @@ describe('Toast behavior', () => {
     );
 
     fireEvent.click(screen.getByText('Add Success'));
-    expect(screen.getByText((_, element) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
+    expect(screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
 
     // Success auto-dismisses in 5s
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4900);
     });
-    expect(screen.getByText((_, element) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
+    expect(screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     await waitFor(() => {
-      expect(screen.queryByText((_, element) => element?.textContent?.includes('Success!') ?? false)).not.toBeInTheDocument();
+      expect(screen.queryByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false)).not.toBeInTheDocument();
     });
   });
 
@@ -71,12 +71,12 @@ describe('Toast behavior', () => {
     );
 
     fireEvent.click(screen.getByText('Add Error'));
-    expect(screen.getByText((_, element) => element?.textContent?.includes('Error msg') ?? false)).toBeInTheDocument();
+    expect(screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Error msg') ?? false)).toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10000);
     });
-    expect(screen.getByText((_, element) => element?.textContent?.includes('Error msg') ?? false)).toBeInTheDocument();
+    expect(screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Error msg') ?? false)).toBeInTheDocument();
   });
 
   it('pauses auto-dismiss on hover', async () => {
@@ -87,7 +87,7 @@ describe('Toast behavior', () => {
     );
 
     fireEvent.click(screen.getByText('Add Success'));
-    const toastMessage = screen.getByText((_, element) => element?.textContent?.includes('Success!') ?? false);
+    const toastMessage = screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false);
 
     // Hover over the toast
     fireEvent.mouseEnter(toastMessage.closest('.toast')!);
@@ -97,7 +97,7 @@ describe('Toast behavior', () => {
     });
     
     // Should still be there because of hover
-    expect(screen.getByText((_, element) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
+    expect(screen.getByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false)).toBeInTheDocument();
 
     // Mouse leave
     fireEvent.mouseLeave(toastMessage.closest('.toast')!);
@@ -107,7 +107,7 @@ describe('Toast behavior', () => {
       await vi.advanceTimersByTimeAsync(5100);
     });
     await waitFor(() => {
-      expect(screen.queryByText((_, element) => element?.textContent?.includes('Success!') ?? false)).not.toBeInTheDocument();
+      expect(screen.queryByText((_: unknown, element: Element | null) => element?.textContent?.includes('Success!') ?? false)).not.toBeInTheDocument();
     });
   });
 

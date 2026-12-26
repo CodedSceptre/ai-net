@@ -54,8 +54,8 @@ export function PaymentChart({ transactions }: PaymentChartProps) {
               />
               <YAxis tick={{ fontSize: 11, fill: textColor }} width={40} />
               <Tooltip
-                formatter={(value: number) => [`${value.toFixed(7)} XLM`, t('wallet.chart.spent')]}
-                labelFormatter={(value: string) => formatDate(value, i18n.language)}
+                formatter={(value) => [`${Number(value).toFixed(7)} XLM`, t('wallet.chart.spent')]}
+                labelFormatter={(value) => formatDate(String(value), i18n.language)}
                 contentStyle={{
                   backgroundColor: 'var(--bg-secondary)',
                   border: '1px solid var(--border-color)',
@@ -114,9 +114,11 @@ export function PaymentChart({ transactions }: PaymentChartProps) {
                   ))}
                 </Pie>
                 <Tooltip
-                  formatter={(value: number, _name: string, item: { payload?: AgentSpendSlicePayload }) => [
-                    `${value.toFixed(7)} XLM`,
-                    truncateAddress(item?.payload?.counterparty ?? ''),
+                  formatter={(value, _name, item) => [
+                    `${Number(value).toFixed(7)} XLM`,
+                    truncateAddress(
+                      (item as { payload?: AgentSpendSlicePayload })?.payload?.counterparty ?? '',
+                    ),
                   ]}
                 />
                 <Legend formatter={(value: string) => truncateAddress(value)} wrapperStyle={{ fontSize: 11 }} />

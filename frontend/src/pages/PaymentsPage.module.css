@@ -27,6 +27,59 @@
   gap: 0.75rem;
 }
 
+/* ── Export dropdown ─────────────────────────────────────────────────────── */
+
+.exportWrapper {
+  position: relative;
+  display: inline-flex;
+}
+
+.exportChevron {
+  transition: transform 0.15s ease;
+}
+
+.exportChevronOpen {
+  transform: rotate(180deg);
+}
+
+.exportMenu {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 9rem;
+  padding: 0.25rem;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  background: var(--surface-primary);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgb(0 0 0 / 35%));
+}
+
+.exportMenuItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.exportMenuItem:hover,
+.exportMenuItem:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+
+
 .refreshButton,
 .exportButton,
 .pageButton,

@@ -20,28 +20,33 @@ spec:
   minReplicas: {{ .Values.autoscaling.minReplicas }}
   maxReplicas: {{ .Values.autoscaling.maxReplicas }}
   metrics:
+    {{- if .Values.autoscaling.targetCPUUtilizationPercentage }}
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
           averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
-    {{- if .Values.autoscaling.customMetrics }}
-    {{- toYaml .Values.autoscaling.customMetrics | nindent 4 }}
     {{- end }}
+    {{- if .Values.autoscaling.targetMemoryUtilizationPercentage }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.autoscaling.targetMemoryUtilizationPercentage }}
+    {{- end }}
+    {{- if and .Values.autoscaling.customMetrics .Values.autoscaling.customMetrics.queueDepth .Values.autoscaling.customMetrics.queueDepth.enabled }}
+    - type: Pods
+      pods:
+        metric:
+          name: {{ .Values.autoscaling.customMetrics.queueDepth.metricName }}
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.autoscaling.customMetrics.queueDepth.targetAverageValue | quote }}
+    {{- end }}
+  {{- if .Values.autoscaling.behavior }}
   behavior:
-    scaleDown:
-      # Prevent flapping: wait 3 minutes of sustained low CPU before scaling down.
-      stabilizationWindowSeconds: 180
-      policies:
-        - type: Pods
-          value: 1
-          periodSeconds: 60
-    scaleUp:
-      # React quickly to spikes: allow scaling up 2 pods every 30 seconds.
-      stabilizationWindowSeconds: 0
-      policies:
-        - type: Pods
-          value: 2
-          periodSeconds: 30
+    {{- toYaml .Values.autoscaling.behavior | nindent 4 }}
+  {{- end }}
 {{- end }}

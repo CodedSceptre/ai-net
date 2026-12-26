@@ -11,7 +11,7 @@
 
 import { renderHook, act } from '@testing-library/react'
 import { describe, it, expect } from 'vitest'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import React from 'react'
 import { useAgentFilters } from './useAgentFilters'
 
@@ -47,7 +47,15 @@ describe('useAgentFilters — reading from URL params', () => {
     expect(result.current.activeFilterCount).toBe(0)
   })
 
-  it('reads capability list from ?caps param', () => {
+  it('reads capability list from ?capabilities param', () => {
+    const { result } = renderHook(() => useAgentFilters(), {
+      wrapper: wrapper('?capabilities=research,risk'),
+    })
+
+    expect(result.current.filters.capabilities).toEqual(['research', 'risk'])
+  })
+
+  it('reads legacy capability list from ?caps param', () => {
     const { result } = renderHook(() => useAgentFilters(), {
       wrapper: wrapper('?caps=research,coding'),
     })
@@ -124,6 +132,45 @@ describe('useAgentFilters — counting active filters', () => {
 // ── Writing filter changes to URL params ──────────────────────────────────────
 
 describe('useAgentFilters — writing to URL params', () => {
+  it('toggleCapability adds multiple capabilities and serializes ?capabilities=research,risk', () => {
+    let latestSearch = ''
+    const Capture = () => {
+      const location = useLocation()
+      latestSearch = location.search
+      return null
+    }
+    const ProbeWrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/agents'] },
+        React.createElement(
+          Routes,
+          null,
+          React.createElement(Route, {
+            path: '/agents',
+            element: React.createElement(
+              React.Fragment,
+              null,
+              children,
+              React.createElement(Capture)
+            ),
+          })
+        )
+      )
+
+    const { result } = renderHook(() => useAgentFilters(), { wrapper: ProbeWrapper })
+
+    act(() => {
+      result.current.toggleCapability('research')
+    })
+    act(() => {
+      result.current.toggleCapability('risk')
+    })
+
+    expect(result.current.filters.capabilities).toEqual(['research', 'risk'])
+    expect(decodeURIComponent(latestSearch)).toBe('?capabilities=research,risk')
+  })
+
   it('toggleCapability adds a capability to the URL', () => {
     const { result } = renderHook(() => useAgentFilters(), { wrapper: wrapper() })
 

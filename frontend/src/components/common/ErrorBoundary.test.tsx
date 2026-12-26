@@ -29,13 +29,16 @@ function Bomb({ shouldThrow }: { shouldThrow: boolean }) {
 // ---------------------------------------------------------------------------
 
 describe('ErrorBoundary', () => {
-  let captureExceptionSpy: ReturnType<typeof vi.spyOn>;
+  let captureExceptionSpy: {
+    mock: { calls: Array<[unknown, Record<string, unknown> | undefined]> };
+    mockRestore(): void;
+  };
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     captureExceptionSpy = vi
       .spyOn(sentryModule, 'captureException')
-      .mockReturnValue('test-error-id-abc123');
+      .mockReturnValue('test-error-id-abc123') as unknown as typeof captureExceptionSpy;
     // Suppress React's noisy error boundary console output in tests
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
@@ -75,7 +78,7 @@ describe('ErrorBoundary', () => {
     expect(captureExceptionSpy).toHaveBeenCalledOnce();
     const [error, extra] = captureExceptionSpy.mock.calls[0];
     expect(error).toBeInstanceOf(Error);
-    expect(error.message).toBe('test explosion');
+    expect((error as Error).message).toBe('test explosion');
     expect(extra).toHaveProperty('componentStack');
     expect(extra).toHaveProperty('label', 'TestArea');
   });
@@ -119,6 +122,21 @@ describe('ErrorBoundary', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByText('All good')).toBeInTheDocument();
+  });
+
+  it('renders a "Reload page" button that reloads the document', () => {
+    const reloadSpy = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    render(
+      <ErrorBoundary>
+        <Bomb shouldThrow />
+      </ErrorBoundary>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload page' }));
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    reloadSpy.mockRestore();
   });
 
   it('renders a custom fallback when the fallback prop is provided', () => {

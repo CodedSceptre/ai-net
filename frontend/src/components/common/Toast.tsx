@@ -6,17 +6,16 @@
  * Features
  * ─────────
  * - 4 variants: success, error, warning, info
- * - Each toast: icon, title (required), optional description, optional action button
- * - Auto-dismiss: 4 s for success/info, 8 s for error/warning
+ * - Each toast: icon, message, optional count badge, optional action button
+ * - Auto-dismiss driven here (success/info 5 s, warning 8 s, error sticky)
  * - Hover pauses the auto-dismiss timer
- * - Max 3 toasts visible simultaneously (oldest dismissed first)
- * - Slide-in from right, slide-out on dismiss (200 ms)
+ * - Max 3 toasts visible simultaneously (older entries are trimmed by the
+ *   provider before they reach the container)
+ * - Slide-out animation on dismiss (200 ms)
  * - role="alert" for errors, role="status" for others
- * - Stacks vertically with 8 px gap at top-right, 16 px from edges
  */
 
 import React, { useRef, useCallback, useEffect, useState } from 'react';
-import { useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle, XCircle, AlertTriangle, Info } from 'lucide-react';
 import './Toast.css';
@@ -53,6 +52,7 @@ function ToastItem({ toast, onDismiss }: ToastItemProps) {
 
   const startTimer = useCallback(() => {
     if (remaining.current <= 0) return;
+    if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(dismiss, remaining.current);
   }, [dismiss]);
 
@@ -127,7 +127,7 @@ function ToastItem({ toast, onDismiss }: ToastItemProps) {
         type="button"
         className="toast__dismiss"
         onClick={dismiss}
-        aria-label={t('a11y.dismissNotification')}
+        aria-label={t('a11y.dismissNotification', { defaultValue: 'Dismiss notification' })}
       >
         ×
       </button>
@@ -144,7 +144,6 @@ interface ToastContainerProps {
 
 /** Renders at most 3 toasts (most-recent last = visually on top). */
 export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
-  // Show only the most recent 3
   const visible = toasts.slice(-3);
 
   return (
@@ -155,8 +154,6 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
       aria-label="Notifications"
     >
       {visible.map((toast) => (
-    <div className="toast-container" aria-live="polite" aria-atomic="false">
-      {toasts.map((toast) => (
         <ToastItem key={toast.id} toast={toast} onDismiss={onDismiss} />
       ))}
     </div>
