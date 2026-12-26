@@ -20,4 +20,17 @@ pub enum Error {
     InvalidMultisigConfig = 7,
     /// `threshold` is zero or exceeds the number of admins.
     InvalidThreshold = 8,
+    /// Timelock has not elapsed yet.
+    TimelockNotElapsed = 9,
+    /// No pending fee change exists.
+    NoPendingFeeChange = 10,
+    ContractNotFound = 11,
+    ContractHasActiveAuthorizations = 12,
+    RegistryFull = 13,
+    InvalidRegistryName = 14,
+    FeeTooHigh = 11,
+    FeeCollectionNotConfigured = 12,
+    InvalidAmount = 13,
+    InsufficientTreasuryBalance = 14,
+    TreasuryHasFunds = 15,
 }

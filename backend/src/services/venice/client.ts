@@ -1,10 +1,14 @@
+import { requestIdHeaders } from "../../utils/requestContext";
 import { randomUUID } from 'node:crypto';
 import { createLogger } from '../../utils/logger.js';
 import { VeniceCircuitBreaker } from '../veniceCircuitBreaker.js';
+import { recordVeniceCall } from '../../utils/metrics.js';
 import { CircuitOpenError, TokenBudgetExceededError } from './errors.js';
 import { VeniceResponseCache, buildCacheKey } from './cache.js';
 import { RequestDeduplicator } from './dedup.js';
 import { getConfig } from '../../config/index.js';
+import { tracingService } from '../tracing.js';
+import { currentTraceId } from '../traceContext.js';
 import type {
   AgentType,
   CompleteOptions,
@@ -198,24 +202,49 @@ export class VeniceClient implements VeniceClientLike {
     options?: CompleteOptions
   ): Promise<string> {
     const model = this.getModelFor(agentType);
-    return this.createCompletion({
+    return this.withTraceSpan(agentType, model, prompt, () => this.createCompletion({
       messages: [{ role: 'user', content: prompt }],
       model,
       options,
       promptForLogging: prompt,
       agentType,
-    });
+    }));
   }
 
   async chat(messages: VeniceMessage[], options: VeniceChatOptions = {}): Promise<string> {
     const promptForLogging = messages.map(message => message.content).join('\n\n');
-    return this.createCompletion({
+    return this.withTraceSpan('chat', options.model ?? DEFAULT_CHAT_MODEL, promptForLogging, () => this.createCompletion({
       messages,
       model: options.model ?? DEFAULT_CHAT_MODEL,
       options,
       promptForLogging,
       agentType: 'chat',
-    });
+    }));
+  }
+
+  private async withTraceSpan(
+    agentType: string,
+    model: string,
+    prompt: string,
+    work: () => Promise<string>,
+  ): Promise<string> {
+    const traceId = currentTraceId();
+    const span = traceId
+      ? tracingService.startSpan(traceId, 'venice', 'completion', {
+          agentType,
+          model,
+          promptTokenCount: Math.ceil(prompt.length / 4),
+        })
+      : null;
+
+    try {
+      const result = await work();
+      if (span) tracingService.endSpan(span.spanId, 'completed', { outputSizeBytes: Buffer.byteLength(result, 'utf8') });
+      return result;
+    } catch (error) {
+      if (span) tracingService.endSpan(span.spanId, 'failed', { error: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }
   }
 
   private async createCompletion({
@@ -324,10 +353,16 @@ export class VeniceClient implements VeniceClientLike {
         }
 
         this.breaker.recordSuccess();
+        recordVeniceCall('success');
         this.logRequest(requestId, agentType, model, promptForLogging, Date.now() - start, 'ok', retries, provider.name);
         return content;
       } catch (err) {
-        if (err instanceof CircuitOpenError || err instanceof TokenBudgetExceededError) {
+        if (err instanceof CircuitOpenError) {
+          recordVeniceCall('circuit_open');
+          throw err;
+        }
+        if (err instanceof TokenBudgetExceededError) {
+          recordVeniceCall('error');
           throw err;
         }
         if (options?.signal?.aborted) throw options.signal.reason ?? err;
@@ -347,6 +382,8 @@ export class VeniceClient implements VeniceClientLike {
         }
         // Last provider failed — record failure for circuit breaker
         this.breaker.recordFailure();
+        const isTimeout = lastError?.message?.toLowerCase().includes('timeout') || lastError?.name === 'AbortError';
+        recordVeniceCall(isTimeout ? 'timeout' : 'error');
         this.logRequest(requestId, agentType, model, promptForLogging, Date.now() - start, 'error', retries, provider.name);
         // If we have stale cache fallback enabled, the caller (createCompletion) will handle it
         throw lastError;
@@ -472,6 +509,7 @@ export class VeniceClient implements VeniceClientLike {
         const response = await fetch(`${provider.baseUrl ?? this.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: {
+            ...requestIdHeaders(),
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${provider.apiKey}`,
           },

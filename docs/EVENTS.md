@@ -1,7 +1,8 @@
-# 📡 AI-Net Canonical Event Schema
+# 📡 AI-Net Event Flow Notes
 
-This document is the authoritative reference for every event emitted by the
-ai-net system. It covers:
+> The [Event Schema Reference](EVENT_SCHEMA_REFERENCE.md) is the maintained source for on-chain and WebSocket schemas. This page retains historical schema notes and event-flow diagrams.
+
+Topics covered by these notes include:
 
 1. The backend event-sourcing schema (versioned payloads, migration rules)
 2. **All on-chain Soroban contract events** emitted by `agent_registry` and `task_store`
@@ -349,6 +350,21 @@ interface AgentStatusPayload {
 **Triggered by on-chain event:** `agent_registered` → `newStatus: "online"`. Also triggered by heartbeat timeout (backend-internal).
 
 **Frontend state change:** Agent card status dot changes colour (green = online, grey = offline). Agent count badge in nav updates.
+
+**Connection snapshot:** Immediately after the WebSocket handshake the server sends a synthetic `agents:snapshot` event so clients can hydrate without a REST call:
+
+```typescript
+interface AgentsSnapshotPayload {
+  agents: Array<{
+    id: string;
+    capabilities: string[];
+    status: "online" | "offline";
+    lastSeenAt: string;     // ISO-8601
+  }>;
+}
+```
+
+The server sends `{"type":"ping"}` heartbeats every 30 s; clients must reply with `{"type":"pong"}` or the connection is closed after the pong timeout. Concurrent connections are capped per client IP (`WS_MAX_CONNECTIONS_PER_CLIENT`, default 5).
 
 ---
 
