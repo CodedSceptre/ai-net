@@ -1,0 +1,108 @@
+name: Rotate Stellar coordinator key
+
+# Monthly rotation of the coordinator keypair that signs escrow releases.
+#
+# The workflow generates a fresh keypair, funds it via Friendbot (testnet),
+# and writes the new material to AWS Secrets Manager while keeping the
+# outgoing key as `previousSecretKey` so the backend can settle in-flight
+# transactions for the grace window (24 h). See docs/SECURITY_HARDENING.md
+# for the full runbook.
+
+on:
+  schedule:
+    # First day of every month, 04:00 UTC.
+    - cron: "0 4 1 * *"
+  workflow_dispatch:
+    inputs:
+      network:
+        description: "Stellar network the keypair is funded on"
+        required: false
+        default: testnet
+        type: choice
+        options:
+          - testnet
+          - futurenet
+      grace_hours:
+        description: "Hours the outgoing keypair stays valid after rotation"
+        required: false
+        default: "24"
+
+concurrency:
+  group: rotate-stellar-coordinator-key
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  # OIDC federation into the rotation role in the target AWS account.
+  id-token: write
+
+jobs:
+  rotate:
+    name: Generate, fund and store keypair
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: coordinator-key-rotation
+    steps:
+      - name: Check rotation configuration
+        id: config
+        env:
+          ROLE_ARN: ${{ secrets.AWS_ROTATION_ROLE_ARN }}
+          SECRET_ARN: ${{ secrets.AWS_SECRETS_MANAGER_ARN }}
+          AWS_REGION_NAME: ${{ vars.AWS_REGION || 'us-east-1' }}
+        run: |
+          if [[ -z "$ROLE_ARN" || -z "$SECRET_ARN" ]]; then
+            echo "::notice::AWS_ROTATION_ROLE_ARN / AWS_SECRETS_MANAGER_ARN are not configured — skipping rotation (forks and preview runs)."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.config.outputs.configured == 'true'
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROTATION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Set up Node.js
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        if: steps.config.outputs.configured == 'true'
+        working-directory: backend
+        run: npm ci
+
+      - name: Rotate coordinator keypair
+        if: steps.config.outputs.configured == 'true'
+        working-directory: backend
+        env:
+          STELLAR_NETWORK: ${{ inputs.network || 'testnet' }}
+          AWS_SECRETS_MANAGER_ARN: ${{ secrets.AWS_SECRETS_MANAGER_ARN }}
+          COORDINATOR_ROTATION_GRACE_HOURS: ${{ inputs.grace_hours || '24' }}
+        run: |
+          node scripts/rotate-coordinator-key.js \
+            --secret-arn "$AWS_SECRETS_MANAGER_ARN" \
+            --region "${{ vars.AWS_REGION || 'us-east-1' }}" \
+            --network "$STELLAR_NETWORK" \
+            --grace-hours "$COORDINATOR_ROTATION_GRACE_HOURS" \
+            --output-file /tmp/rotation-summary.json
+
+      - name: Summarise rotation
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          {
+            echo "### Stellar coordinator key rotation"
+            echo '```json'
+            cat /tmp/rotation-summary.json
+            echo '```'
+            echo "The previous keypair stays valid for the grace window; backend pods pick the new key up on their next restart."
+          } >> "$GITHUB_STEP_SUMMARY"

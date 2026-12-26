@@ -45,6 +45,17 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required").default("./data/ai-net.db"),
   STELLAR_COORDINATOR_SECRET: z.string().optional(),
   STELLAR_TEST_SECRET: z.string().optional(),
+  /**
+   * AWS Secrets Manager secret holding the rotated Stellar coordinator
+   * keypair (see docs/SECURITY_HARDENING.md). Read at startup by
+   * src/config/secrets.ts; STELLAR_COORDINATOR_SECRET stays as the non-AWS
+   * fallback.
+   */
+  AWS_SECRETS_MANAGER_ARN: z.string().optional(),
+  AWS_SECRETS_MANAGER_ENDPOINT: z.string().url().optional(),
+  AWS_REGION: z.string().default("us-east-1"),
+  /** Hours the outgoing coordinator keypair stays valid after a rotation. */
+  COORDINATOR_ROTATION_GRACE_HOURS: z.coerce.number().int().positive().default(24),
   ALLOWED_ORIGINS: z.string().default("http://localhost:3000"),
   NPM_PACKAGE_VERSION: z.string().default(pkg.version ?? "0.1.0"),
   GRACEFUL_SHUTDOWN_TIMEOUT: z.coerce.number().int().positive().default(30),
