@@ -21,6 +21,7 @@
 import os from 'os';
 import { createLogger } from '../utils/logger';
 import { metricsService } from './metrics';
+import { getVeniceCachePrometheusMetrics } from '../cache/venice';
 import type { RequestSample } from './metrics.types';
 import { queryMetrics } from '../db/queryMonitor';
 import { getCacheMetrics } from '../cache/metrics';
@@ -433,8 +434,10 @@ export function generatePrometheusMetrics(): string {
   body += collectResultCacheMetrics();
   body += '\n';
   body += collectProcessMetrics();
+  body += '\n';
   body += collectVeniceCircuitMetrics();
   body += '\n';
+  body += getVeniceCachePrometheusMetrics();
 
   return body;
 }
