@@ -8,18 +8,22 @@ const baseUrl = __ENV.BASE_URL || 'http://localhost:3000';
 
 export const options = {
   scenarios: {
-    submissions: { executor: 'per-vu-iterations', vus: 20, iterations: 1, maxDuration: '30s' },
+    task_submissions: {
+      executor: 'constant-vus',
+      vus: 200,
+      duration: '60s',
+    },
   },
   thresholds: {
-    submit_task_response_time: ['p(99)<2000'],
+    submit_task_response_time: ['p(95)<300'],
     submit_task_error_rate: ['rate<0.001'],
-    http_req_duration: ['p(99)<2000'],
+    http_req_duration: ['p(95)<300'],
     http_req_failed: ['rate<0.001'],
   },
 };
 
 export default function () {
-  const walletPublicKey = `load-test-${__VU}-${__ITER}`;
+  const walletPublicKey = `load-test-task-${__VU}-${__ITER}`;
   const response = http.post(
     `${baseUrl}/api/tasks`,
     JSON.stringify({
@@ -31,20 +35,23 @@ export default function () {
       headers: {
         'Content-Type': 'application/json',
         walletpublickey: walletPublicKey,
-        'Idempotency-Key': `load-${__VU}-${__ITER}-${Date.now()}`,
+        'Idempotency-Key': `load-task-${__VU}-${__ITER}-${Date.now()}`,
       },
     },
   );
+
   responseTime.add(response.timings.duration);
+
   const ok = check(response, {
-    'task accepted': (result) => result.status === 201,
-    'response includes task ID': (result) => {
+    'task accepted (201)': (r) => r.status === 201,
+    'response contains taskId': (r) => {
       try {
-        return Boolean(JSON.parse(result.body).taskId);
+        return Boolean(JSON.parse(r.body).taskId);
       } catch {
         return false;
       }
     },
   });
+
   errorRate.add(!ok);
 }
