@@ -87,3 +87,22 @@ npm test
 ## Questions?
 
 Open a [discussion](../../discussions) or comment on a relevant issue.
+
+---
+
+## Minimum Supported Rust Version (MSRV)
+
+The workspace MSRV is **1.77**. This is enforced via:
+
+- `rust-version = "1.77"` in `Cargo.toml` (workspace and every member crate).
+- A weekly CI job (`.github/workflows/rust-msrv.yml`) that builds and tests on the exact MSRV toolchain.
+- The pinned dev toolchain in `rust-toolchain.toml` (tracks stable and may be newer than the MSRV).
+
+### Bumping the MSRV
+
+If a dependency or language feature requires a newer Rust version:
+
+1. Update `rust-version` in the workspace `Cargo.toml` and all affected member `Cargo.toml` files.
+2. Update the `rust-msrv.yml` workflow (`dtolnay/rust-toolchain@<new-version>` and the `key:` cache field).
+3. Add a `### MSRV bump` entry in `CHANGELOG.md` explaining the new minimum and why it changed.
+4. Open the PR with the label `msrv-bump` so reviewers know to check downstream consumers.

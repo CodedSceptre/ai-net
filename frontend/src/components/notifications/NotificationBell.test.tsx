@@ -137,4 +137,44 @@ describe('NotificationBell Component', () => {
       'Notifications, 105 unread'
     );
   });
+
+  test('updates the unread count badge in real time when a WebSocket event arrives', async () => {
+    let latestSocket: { onmessage: ((ev: { data: string }) => void) | null; close: () => void } | null =
+      null;
+    const OriginalWebSocket = globalThis.WebSocket;
+    class MockWebSocket {
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      constructor() {
+        latestSocket = this;
+      }
+      close() {}
+    }
+    vi.stubGlobal('WebSocket', MockWebSocket);
+
+    try {
+      renderBellWithProvider([sampleNotifications[2]]);
+      expect(screen.queryByTestId('notification-badge')).not.toBeInTheDocument();
+
+      await act(async () => {
+        latestSocket?.onmessage?.({
+          data: JSON.stringify({
+            type: 'payment_received',
+            taskId: 'task-ws-1',
+            payload: { amount: '12.5' },
+          }),
+        });
+      });
+
+      expect(screen.getByTestId('notification-badge')).toHaveTextContent('1');
+      expect(screen.getByTestId('notification-bell-btn')).toHaveAttribute(
+        'aria-label',
+        'Notifications, 1 unread'
+      );
+    } finally {
+      vi.stubGlobal('WebSocket', OriginalWebSocket);
+    }
+  });
 });

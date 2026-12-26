@@ -88,6 +88,17 @@ const v1TaskFailedPayload = z.object({
   error: z.string().optional(),
 }).optional();
 
+const v1TaskInterruptedPayload = z.object({
+  reason: z.string().optional(),
+}).optional();
+
+/** Emitted by the stuck-task cleanup sweep when a task is failed on timeout. */
+const v1TaskTimedOutPayload = z.object({
+  reason: z.string(),
+  stuckMs: z.number().int().nonnegative().optional(),
+  refundTxHashes: z.array(z.string()).optional(),
+});
+
 // ---------------------------------------------------------------------------
 // Version 2 payload schemas — new fields added behind version bump
 // ---------------------------------------------------------------------------
@@ -139,6 +150,10 @@ const v2TaskFailedPayload = z.object({
   failedStage: z.string().optional(),
 });
 
+const v2TaskInterruptedPayload = v1TaskInterruptedPayload;
+
+const v2TaskTimedOutPayload = v1TaskTimedOutPayload;
+
 // ---------------------------------------------------------------------------
 // Schema registry — map of version → event type → Zod schema
 // ---------------------------------------------------------------------------
@@ -157,6 +172,8 @@ const schemasByVersion: Record<number, EventPayloadSchemas> = {
     PaymentReleased: v1PaymentReleasedPayload,
     TaskCompleted: v1TaskCompletedPayload,
     TaskFailed: v1TaskFailedPayload,
+    TaskInterrupted: v1TaskInterruptedPayload,
+    TaskTimedOut: v1TaskTimedOutPayload,
   },
   2: {
     TaskCreated: v2TaskCreatedPayload,
@@ -167,6 +184,8 @@ const schemasByVersion: Record<number, EventPayloadSchemas> = {
     PaymentReleased: v2PaymentReleasedPayload,
     TaskCompleted: v2TaskCompletedPayload,
     TaskFailed: v2TaskFailedPayload,
+    TaskInterrupted: v2TaskInterruptedPayload,
+    TaskTimedOut: v2TaskTimedOutPayload,
   },
 };
 

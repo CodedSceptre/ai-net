@@ -7,7 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { assertPageAccessibility } from '../utils/assertPageAccessibility'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import AgentDetailPage from './AgentDetailPage'
 import * as useAgentDetailModule from '../hooks/useAgentDetail'
@@ -40,6 +40,8 @@ const mockReputation = {
 const baseResult: AgentDetailResult = {
   agent: null,
   reputation: null,
+  reputationHistory: [],
+  reputationHistoryLoading: false,
   loading: false,
   agentLoading: false,
   reputationLoading: false,
@@ -166,6 +168,43 @@ describe('AgentDetailPage', () => {
 
     expect(screen.getByTestId('capability-research')).toBeDefined()
     expect(screen.getByTestId('capability-risk')).toBeDefined()
+  })
+
+  it('filters capabilities case-insensitively and highlights the match', () => {
+    vi.mocked(useAgentDetailModule.useAgentDetail).mockReturnValue({
+      ...baseResult,
+      agent: mockAgent,
+      agentLoading: false,
+      reputationLoading: false,
+    })
+
+    renderPage()
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search capabilities' }), {
+      target: { value: ' RESEARCH ' },
+    })
+
+    expect(screen.getByTestId('capability-research').querySelector('mark')).toHaveTextContent(
+      'research',
+    )
+    expect(screen.queryByTestId('capability-risk')).toBeNull()
+  })
+
+  it('shows the trimmed query in the no-capabilities-match state', () => {
+    vi.mocked(useAgentDetailModule.useAgentDetail).mockReturnValue({
+      ...baseResult,
+      agent: mockAgent,
+      agentLoading: false,
+      reputationLoading: false,
+    })
+
+    renderPage()
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search capabilities' }), {
+      target: { value: ' missing ' },
+    })
+
+    expect(screen.getByText("No capabilities match 'missing'")).toBeDefined()
   })
 
   it('shows agent price in XLM', () => {

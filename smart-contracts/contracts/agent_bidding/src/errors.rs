@@ -88,4 +88,8 @@ pub enum Error {
     BidOverBudget = 32,
     /// Bid is below reserve price.
     BidBelowReserve = 33,
+    /// The `expires_at` field is outside the allowed `[now+1h, now+72h]` window.
+    InvalidExpiry = 34,
+    /// The bid being operated on has already expired.
+    BidExpired = 35,
 }

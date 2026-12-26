@@ -1,0 +1,70 @@
+name: Rust MSRV
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'smart-contracts/**'
+      - '.github/workflows/rust-msrv.yml'
+  pull_request:
+    paths:
+      - 'smart-contracts/**'
+      - '.github/workflows/rust-msrv.yml'
+  schedule:
+    # Weekly Monday 06:00 UTC — catches transitive dependency MSRV bumps early
+    - cron: '0 6 * * 1'
+
+concurrency:
+  group: rust-msrv-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  msrv:
+    name: Build & test on MSRV (1.77)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "1"
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C codegen-units=1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MSRV toolchain (1.77)
+        uses: dtolnay/rust-toolchain@1.77
+        with:
+          targets: wasm32v1-none
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: smart-contracts
+          key: msrv-1.77
+
+      - name: Check workspace compiles on MSRV
+        working-directory: smart-contracts
+        run: |
+          # Verify the workspace compiles — catches rust-version field violations
+          # and transitive dependencies that require a newer toolchain.
+          cargo check --locked --workspace
+
+      - name: Run core tests on MSRV
+        working-directory: smart-contracts
+        run: |
+          # Run tests for the contracts most likely to surface MSRV issues.
+          # Wasm targets are excluded here because wasm32v1-none requires
+          # nightly for some intrinsics; the release workflow handles wasm builds.
+          cargo test --locked -p agent_registry
+          cargo test --locked -p error-resolver
+          cargo test --locked -p error-registry
+
+      - name: Build Wasm on MSRV
+        working-directory: smart-contracts
+        run: |
+          cargo build --locked -p agent-registry --target wasm32v1-none --release
+          cargo build --locked -p error-registry --target wasm32v1-none --release

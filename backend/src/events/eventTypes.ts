@@ -110,6 +110,16 @@ export interface TaskInterruptedPayload {
   reason?: string;
 }
 
+/** Payload carried by TaskTimedOut — emitted by the stuck-task cleanup job. */
+export interface TaskTimedOutPayload {
+  /** Why the task timed out; always `timeout` for the cleanup sweep. */
+  reason: 'timeout';
+  /** How long the task had been running before it was cleaned up, in ms. */
+  stuckMs?: number;
+  /** Transaction hashes of escrow funds returned to the submitter. */
+  refundTxHashes?: string[];
+}
+
 // task_completed and task_failed carry no additional payload beyond BaseEvent.
 
 // ---------------------------------------------------------------------------
@@ -125,7 +135,8 @@ export type EventType =
   | 'PaymentReleased'
   | 'TaskCompleted'
   | 'TaskFailed'
-  | 'TaskInterrupted';
+  | 'TaskInterrupted'
+  | 'TaskTimedOut';
 
 export interface TaskCreatedEvent extends BaseEvent {
   type: 'TaskCreated';
@@ -185,6 +196,11 @@ export interface TaskInterruptedEvent extends BaseEvent {
   payload?: TaskInterruptedPayload;
 }
 
+export interface TaskTimedOutEvent extends BaseEvent {
+  type: 'TaskTimedOut';
+  payload: TaskTimedOutPayload;
+}
+
 /** Union of all typed event variants. */
 export type AppEvent =
   | TaskCreatedEvent
@@ -195,7 +211,8 @@ export type AppEvent =
   | PaymentReleasedEvent
   | TaskCompletedEvent
   | TaskFailedEvent
-  | TaskInterruptedEvent;
+  | TaskInterruptedEvent
+  | TaskTimedOutEvent;
 
 // ---------------------------------------------------------------------------
 // Guards
@@ -235,6 +252,10 @@ export function isTaskFailed(e: AppEvent): e is TaskFailedEvent {
 
 export function isTaskInterrupted(e: AppEvent): e is TaskInterruptedEvent {
   return e.type === 'TaskInterrupted';
+}
+
+export function isTaskTimedOut(e: AppEvent): e is TaskTimedOutEvent {
+  return e.type === 'TaskTimedOut';
 }
 
 // ---------------------------------------------------------------------------
@@ -327,5 +348,19 @@ export function makeTaskInterrupted(
     occurredAt,
     version: CURRENT_EVENT_VERSION,
     payload: reason !== undefined ? { reason } : undefined,
+  };
+}
+
+export function makeTaskTimedOut(
+  taskId: string,
+  payload: TaskTimedOutPayload,
+  occurredAt = nowIso()
+): TaskTimedOutEvent {
+  return {
+    type: 'TaskTimedOut',
+    taskId,
+    occurredAt,
+    version: CURRENT_EVENT_VERSION,
+    payload,
   };
 }

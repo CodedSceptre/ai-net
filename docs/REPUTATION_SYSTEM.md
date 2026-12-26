@@ -240,3 +240,30 @@ The weights `0.5, 0.2, 0.2, 0.1` were chosen during the initial reputation syste
 - **LLM-evaluated quality score as a component:** Proposed but deferred. Venice AI output quality scoring (completeness, relevance, format) now feeds into `success_rate` indirectly via `reputationDeltaForScore()`, which adjusts the agent's reputation after each task. This keeps the formula components interpretable while still incorporating output quality.
 
 **Data that informed the final decision:** A simulation over 1 000 synthetic agent records showed that the 0.5/0.2/0.2/0.1 split produced the clearest separation between genuinely high-quality agents and those gaming one metric (e.g. fast responses with low completion rates). The simulation data is in `backend/tests/agents/reputation-simulation.json`.
+
+---
+
+## 10. Frontend Reputation Sparkline
+
+Agent cards surface a 30-day reputation trend so a hiring decision can weigh
+trajectory alongside the current star rating.
+
+- **Data source**: `useAgentReputation(agentId)` buckets
+  `GET /api/agents/:id/reputation/history` into daily points and exposes them
+  as `historyPoints` (`{ date, score, delta }[]`), carrying the latest observed
+  score forward across days without history.
+- **Rendering**: `ReputationSparkline` (`frontend/src/components/agents/ReputationSparkline.tsx`)
+  draws the series as inline SVG with no chart-library dependency. The stroke is
+  green when the trend is upward and red when it is downward, comparing the
+  first and last available scores.
+- **Placement**: the sparkline renders in the bottom-right corner of each
+  agent card, above the hire CTA, via `AgentCard`'s `sparklineRow` slot.
+- **Sparse data guard**: cards with fewer than seven scored days render a
+  "Not enough data" placeholder instead of a misleading chart
+  (`MIN_SPARKLINE_POINTS`).
+- **Tooltips**: each plotted point carries an SVG `<title>` showing the exact
+  score and its date on hover, which is also the value announced to assistive
+  technology; the chart exposes an `aria-label` summary of the trend.
+- **Storybook**: `Agents/ReputationSparkline` covers upward, downward, flat and
+  sparse-data series; `Agents/AgentCard` covers cards with a rising trend, a
+  falling trend, insufficient history and an offline agent.

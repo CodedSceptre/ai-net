@@ -1,5 +1,5 @@
-import type { Meta, StoryObj } from '@storybook/react';
-import { Tooltip } from './Tooltip';
+import type { Meta, StoryObj } from '@storybook/react'
+import { Tooltip } from './Tooltip'
 
 const meta: Meta<typeof Tooltip> = {
   title: 'Common/Tooltip',
@@ -8,7 +8,13 @@ const meta: Meta<typeof Tooltip> = {
     layout: 'centered',
     docs: {
       description: {
-        component: 'Lightweight tooltip wrapper. Hover or focus the trigger to reveal the content.',
+        component: [
+          'Lightweight tooltip wrapper. Hover or focus the trigger to reveal the content.',
+          '',
+          '### Accessibility Notes (WCAG 2.1 AA)',
+          '- All tooltip triggers use native focusable `<button type="button">` elements so keyboard users can reveal content per [WCAG 2.1.1 Keyboard](https://www.w3.org/WAI/WCAG21/Understanding/keyboard.html) and [WCAG 1.4.13 Content on Hover or Focus](https://www.w3.org/WAI/WCAG21/Understanding/content-on-hover-or-focus.html).',
+          '- Trigger text uses `#cbd5e1` / `#f1f5f9` on dark surfaces to exceed 4.5:1 per [WCAG 1.4.3 Contrast (Minimum)](https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html).',
+        ].join('\n'),
       },
     },
   },
@@ -16,10 +22,10 @@ const meta: Meta<typeof Tooltip> = {
     content: { control: 'text' },
     placement: { control: 'select', options: ['top', 'bottom'] },
   },
-};
+}
 
-export default meta;
-type Story = StoryObj<typeof Tooltip>;
+export default meta
+type Story = StoryObj<typeof Tooltip>
 
 export const Top: Story = {
   args: {
@@ -28,12 +34,22 @@ export const Top: Story = {
   },
   render: (args) => (
     <Tooltip {...args}>
-      <button style={{ padding: '0.5rem 1rem', background: '#334155', color: '#f1f5f9', borderRadius: '0.5rem', border: 'none', cursor: 'pointer' }}>
+      <button
+        type="button"
+        style={{
+          padding: '0.5rem 1rem',
+          background: '#334155',
+          color: '#f1f5f9',
+          borderRadius: '0.5rem',
+          border: 'none',
+          cursor: 'pointer',
+        }}
+      >
         Hover me
       </button>
     </Tooltip>
   ),
-};
+}
 
 export const Bottom: Story = {
   args: {
@@ -42,12 +58,22 @@ export const Bottom: Story = {
   },
   render: (args) => (
     <Tooltip {...args}>
-      <button style={{ padding: '0.5rem 1rem', background: '#334155', color: '#f1f5f9', borderRadius: '0.5rem', border: 'none', cursor: 'pointer' }}>
+      <button
+        type="button"
+        style={{
+          padding: '0.5rem 1rem',
+          background: '#334155',
+          color: '#f1f5f9',
+          borderRadius: '0.5rem',
+          border: 'none',
+          cursor: 'pointer',
+        }}
+      >
         Hover me
       </button>
     </Tooltip>
   ),
-};
+}
 
 export const LongContent: Story = {
   args: {
@@ -56,9 +82,19 @@ export const LongContent: Story = {
   },
   render: (args) => (
     <Tooltip {...args}>
-      <span style={{ color: '#94a3b8', textDecoration: 'underline dotted', cursor: 'help' }}>
+      <button
+        type="button"
+        style={{
+          background: 'transparent',
+          border: 'none',
+          color: '#cbd5e1',
+          textDecoration: 'underline dotted',
+          cursor: 'help',
+          padding: '0.25rem 0.5rem',
+        }}
+      >
         What is XLM?
-      </span>
+      </button>
     </Tooltip>
   ),
-};
+}

@@ -64,6 +64,8 @@ const envSchema = z.object({
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(20),
   REGISTER_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(10),
   DAILY_TASK_LIMIT_PER_WALLET: z.coerce.number().int().min(0).default(100),
+  /** Per-wallet daily task quota enforced by the walletQuota middleware. Default: 50. */
+  DAILY_TASK_QUOTA_PER_WALLET: z.coerce.number().int().min(0).default(50),
 
   HEARTBEAT_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
   HEARTBEAT_GRACE_PERIOD_MS: z.coerce.number().int().positive().default(90_000),

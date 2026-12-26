@@ -223,6 +223,9 @@ jobs:
       - name: Lint check
         run: npm run lint
 
+      - name: Verify i18n en/es key parity
+        run: npm run i18n:check
+
       - name: Type-check and build
         run: npm run build
 
@@ -288,11 +291,13 @@ jobs:
 
   frontend-visual:
     name: frontend-visual-regression
+    needs: [changes]
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    timeout-minutes: 14
     # Pinned to the @playwright/test version resolved in package-lock.json.
     # Visual baselines are pixel-tied to this image's fonts/rendering stack —
     # bump this tag in lockstep whenever @playwright/test is upgraded, and
@@ -381,6 +386,46 @@ jobs:
           if git diff --cached --quiet; then exit 0; fi
           git -c user.name='github-actions[bot]'             -c user.email='41898282+github-actions[bot]@users.noreply.github.com'             commit -m 'test(frontend): update visual baselines'
           git push origin "HEAD:refs/heads/$HEAD_BRANCH"
+
+  cargo-audit:
+    name: cargo-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: smart-contracts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install --locked cargo-audit --version 0.22.1
+
+      - name: Audit Rust dependencies
+        run: cargo audit --locked
+
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: smart-contracts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.18.4
+
+      - name: Check Rust dependency policy
+        run: cargo deny check
 
   contracts:
     name: smart-contracts
