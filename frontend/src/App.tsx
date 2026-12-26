@@ -72,7 +72,8 @@ const SuspenseProgress: React.FC = () => {
     progressStart();
     return () => progressDone();
   }, []);
-  return <RouteLoadingFallback />;
+
+  return <RouteLoader />;
 };
 
 /** Re-keys on navigation so the CSS enter animation replays on every route change. */
@@ -80,6 +81,7 @@ const RouteTransition: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { pathname } = useLocation();
+
   return (
     <div key={pathname} className="route-transition">
       {children}
@@ -238,11 +240,11 @@ const RoutedContent: React.FC = () => {
                     <Route path="*" element={<NotFoundPage />} />
                   </Routes>
                 </RouteTransition>
-              </Suspense>
-            </AppShell>
-          }
-        />
-      </Routes>
+              </AppShell>
+            }
+          />
+        </Routes>
+      </Suspense>
 
       <RouteProgressBar />
       <CommandPalette
