@@ -45,6 +45,41 @@ export interface AgentCursorOptions {
   status?: string;
 }
 
+export interface AgentSearchOptions {
+  /** Free-text search query matched against agent id, capabilities. */
+  q: string;
+  /** Opaque cursor from a previous page's nextCursor field. */
+  cursor?: string;
+  /** Max items per page (1–50, default 20). */
+  limit?: number;
+}
+
+export interface AgentSearchResult {
+  items: AgentRecord[];
+  nextCursor?: string;
+}
+
+/**
+ * Sanitise a user-supplied string for safe use as an FTS5 query.
+ *
+ * FTS5 treats `"`, `*`, `(`, `)`, `-`, `^`, and `OR`/`AND`/`NOT` as special.
+ * We strip all non-alphanumeric / non-space characters, collapse whitespace,
+ * and append `*` to each token so partial prefixes match (e.g. "code" matches
+ * "code_review"). An empty result after stripping is returned as-is so the
+ * caller can decide what to do.
+ */
+export function sanitizeFtsQuery(raw: string): string {
+  // Remove characters that have special meaning in FTS5
+  const stripped = raw.replace(/[^\w\s]/g, " ").trim();
+  if (!stripped) return "";
+  // Build a prefix-match query: each token becomes token*
+  return stripped
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => `"${token}"*`)
+    .join(" ");
+}
+
 export interface AgentRegistrationDraft {
   draftId: string;
   agentId: string;
