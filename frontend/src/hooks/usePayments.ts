@@ -8,6 +8,10 @@ export interface PaymentRow {
   date: string
   taskId: string
   agentsPaid: string
+  /** Payment sender (wallet or agent that released funds), when known. */
+  sender?: string
+  /** Payment recipient (agent node or wallet that received funds), when known. */
+  recipient?: string
   amountXLM: string
   status: 'completed' | 'locked' | 'released' | 'refunded' | 'unknown'
   txHash: string
@@ -80,7 +84,7 @@ async function fetchHorizonPayments(walletPublicKey: string): Promise<PaymentRow
     _embedded?: { records?: HorizonPayment[] }
   }
   const records = body._embedded?.records ?? []
-  return records
+    return records
     .filter((record) => record.type === 'payment')
     .map((record) => {
       const incoming = record.to === walletPublicKey
@@ -88,6 +92,8 @@ async function fetchHorizonPayments(walletPublicKey: string): Promise<PaymentRow
         date: record.created_at,
         taskId: record.transaction_hash,
         agentsPaid: incoming ? record.from : record.to,
+        sender: record.from,
+        recipient: record.to,
         amountXLM: record.amount,
         status: 'completed' as const,
         txHash: record.transaction_hash,
@@ -127,6 +133,8 @@ export function usePayments(
       date: payment.date,
       taskId: payment.taskId,
       agentsPaid: payment.nodeId,
+      sender: publicKey ?? undefined,
+      recipient: payment.nodeId,
       amountXLM: stroopsToXlm(payment.amountStroops),
       status: payment.status,
       txHash: payment.txHash ?? '',

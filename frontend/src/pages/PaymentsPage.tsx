@@ -1,11 +1,18 @@
-import { useState, useCallback } from 'react'
-import { CreditCard, Download, RefreshCw, ExternalLink } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CreditCard, ChevronDown, Download, ExternalLink, FileJson, RefreshCw, Table } from 'lucide-react'
 import { useWallet } from '../context/WalletContext'
 import { usePayments, type PaymentRow } from '../hooks/usePayments'
+import { useToast } from '../hooks/useToast'
 import { useBreadcrumbLabel } from '../components/layout/Breadcrumb'
 import { Skeleton } from '../components/common/Skeleton'
 import { PaymentFeedback } from '../components/wallet/PaymentFeedback'
-import { ExportPaymentsModal } from '../components/wallet/ExportPaymentsModal'
+import {
+  exportFilename,
+  exportPayments,
+  filterPaymentsByDateRange,
+  triggerDownload,
+  type ExportFormat,
+} from '../utils/exportPayments'
 import styles from './PaymentsPage.module.css'
 
 const ITEMS_PER_PAGE = 20
@@ -50,16 +57,19 @@ function statusClass(status: PaymentRow['status'], styles: Record<string, string
  *
  * Displays the user's wallet transaction history fetched from Stellar Horizon
  * and the backend payments.db. Supports date-range + status filters, pagination,
- * and CSV export.
+ * and CSV/JSON export that always honours the filters currently applied on the
+ * page.
  */
 function PaymentsPage() {
   const { publicKey, connected } = useWallet()
+  const { showToast } = useToast()
 
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
   const [page, setPage] = useState(1)
-  const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+  const exportMenuRef = useRef<HTMLDivElement>(null)
 
   const { rows, loading, error, refresh } = usePayments(publicKey, {
     dateFrom,
@@ -79,6 +89,53 @@ function PaymentsPage() {
   }, [])
 
   const hasActiveFilters = dateFrom || dateTo || statusFilter !== 'all'
+
+  // Close the export dropdown on outside click.
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const handleClickOutside = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [exportMenuOpen])
+
+  // Close the export dropdown on Escape.
+  useEffect(() => {
+    if (!exportMenuOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExportMenuOpen(false)
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [exportMenuOpen])
+
+  /**
+   * Exports the rows visible under the current page filters. `rows` is already
+   * sliced by the date-range and status filters, and the shared range filter
+   * re-applies the same inclusive bounds so the export and the table can never
+   * disagree.
+   */
+  const handleExport = useCallback(
+    (format: ExportFormat) => {
+      const exportRows = filterPaymentsByDateRange(rows, { from: dateFrom, to: dateTo })
+      if (exportRows.length === 0) {
+        showToast('No payments match the current filters to export.', 'warning')
+        setExportMenuOpen(false)
+        return
+      }
+      const blob = exportPayments(exportRows, format)
+      triggerDownload(blob, exportFilename(format))
+      showToast(
+        `Exported ${exportRows.length} payment${exportRows.length !== 1 ? 's' : ''} as ${format.toUpperCase()}`,
+        'success',
+      )
+      setExportMenuOpen(false)
+    },
+    [rows, dateFrom, dateTo, showToast],
+  )
 
   if (!connected) {
     return (
@@ -115,15 +172,49 @@ function PaymentsPage() {
             <RefreshCw size={15} aria-hidden="true" />
             Refresh
           </button>
-          <button
-            className={styles.exportButton}
-            onClick={() => setExportModalOpen(true)}
-            disabled={rows.length === 0}
-            aria-label="Export payment history"
-          >
-            <Download size={15} aria-hidden="true" />
-            Export
-          </button>
+          <div className={styles.exportWrapper} ref={exportMenuRef}>
+            <button
+              className={styles.exportButton}
+              onClick={() => setExportMenuOpen((open) => !open)}
+              disabled={rows.length === 0}
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+              aria-label="Export payment history"
+              data-testid="payments-export-trigger"
+            >
+              <Download size={15} aria-hidden="true" />
+              Export
+              <ChevronDown
+                size={14}
+                aria-hidden="true"
+                className={`${styles.exportChevron} ${exportMenuOpen ? styles.exportChevronOpen : ''}`}
+              />
+            </button>
+            {exportMenuOpen && (
+              <div className={styles.exportMenu} role="menu" aria-label="Export format" data-testid="payments-export-menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.exportMenuItem}
+                  onClick={() => handleExport('csv')}
+                  data-testid="payments-export-csv"
+                >
+                  <Table size={15} aria-hidden="true" />
+                  CSV
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.exportMenuItem}
+                  onClick={() => handleExport('json')}
+                  data-testid="payments-export-json"
+                >
+                  <FileJson size={15} aria-hidden="true" />
+                  JSON
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -218,8 +309,8 @@ function PaymentsPage() {
                   <td className={styles.taskCell} title={row.taskId}>
                     {truncate(row.taskId, 8, 4)}
                   </td>
-                  <td className={styles.agentCell} title={row.agentsPaid}>
-                    {truncate(row.agentsPaid)}
+                  <td className={styles.agentCell} title={row.recipient ?? row.agentsPaid}>
+                    {truncate(row.recipient ?? row.agentsPaid)}
                   </td>
                   <td className={`${styles.amountCell} ${row.direction === 'in' ? styles.amountIn : styles.amountOut}`}>
                     {row.direction === 'in' ? '+' : '−'}{row.amountXLM}
@@ -276,13 +367,6 @@ function PaymentsPage() {
           </button>
         </nav>
       )}
-
-      {/* ── Export Modal ───────────────────────────────────────────────── */}
-      <ExportPaymentsModal
-        isOpen={exportModalOpen}
-        onClose={() => setExportModalOpen(false)}
-        payments={rows}
-      />
     </div>
   )
 }
