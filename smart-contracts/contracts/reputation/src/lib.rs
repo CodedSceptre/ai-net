@@ -11,11 +11,12 @@
 //! | Successful task          | +10 points         |
 //! | Failed task              | -20 points         |
 //! | 5-star rating multiplier | × 1.5              |
-//! | Time decay (per week)    | -5 % of current    |
+//! | Time decay (per week)    | -2 % of current    |
 //!
 //! Scores are stored as fixed-point integers multiplied by 100 to retain two
 //! decimal places (e.g., a score of 100.00 is stored as 10_000). The floor
-//! is 0 — a score never goes negative.
+//! is 100 (stored as 10_000) — a score never decays below 100.00 from
+//! inactivity alone, though explicit task failures may still push it lower.
 //!
 //! ## Authorization
 //!
@@ -50,14 +51,18 @@ pub const SUCCESS_POINTS: i64 = 1_000; // 10.00 points
 pub const FAILURE_POINTS: i64 = 2_000; // 20.00 points
 /// 5-star rating multiplier numerator (×100 precision: 150 = 1.5×).
 pub const FIVE_STAR_MULTIPLIER_BPS: i64 = 150;
-/// Weekly decay rate in basis points (5 % = 500 bps out of 10_000).
-pub const DECAY_RATE_BPS: i64 = 500;
+/// Weekly decay rate in basis points (2 % = 200 bps out of 10_000).
+/// Each 7-day period of inactivity multiplies the score by 0.98.
+pub const DECAY_RATE_BPS: i64 = 200;
 /// Seconds per week (7 × 86_400).
 pub const SECONDS_PER_WEEK: u64 = 604_800;
 /// The 1.00 point decay floor in the stored ×100 representation.
 pub const DECAY_FLOOR: i64 = 100;
 /// Initial score for a first-time agent (scaled ×100).
 pub const INITIAL_SCORE: i64 = 5_000; // 50.00 points
+/// Minimum score floor from decay alone (100.00, scaled ×100).
+/// Task failures may push the score below this, but inactivity decay stops here.
+pub const DECAY_SCORE_FLOOR: i64 = 10_000; // 100.00 points
 
 /// TTL threshold / target (ledgers).
 const TTL_THRESHOLD: u32 = 50_000;
@@ -267,11 +272,16 @@ fn save_score(env: &Env, score: &ReputationScore) {
     );
 }
 
-/// Apply compound time-decay for `weeks_elapsed` weeks:
+/// Apply compound time-decay for `weeks_elapsed` inactivity periods:
 ///   new_score = old_score × (1 - DECAY_RATE_BPS/10_000)^weeks
-/// We iterate to avoid floating point; each iteration multiplies by
-/// (10_000 - 500) / 10_000 = 0.95 in fixed-point.
-fn apply_decay(score: i64, weeks_elapsed: u64) -> i64 {
+///             = old_score × 0.98^weeks
+///
+/// We iterate in fixed-point arithmetic (no floating point):
+///   each step: s = s × (10_000 - 200) / 10_000  =  s × 9_800 / 10_000
+///
+/// The result is clamped to [`DECAY_SCORE_FLOOR`] (100.00 = 10_000 scaled) so
+/// inactivity alone can never drive a score below 100.
+pub fn apply_decay(score: i64, weeks_elapsed: u64) -> i64 {
     if weeks_elapsed == 0 {
         return score;
     }
@@ -734,21 +744,69 @@ mod test {
     // ── decay_reputation ──────────────────────────────────────────────────────
 
     #[test]
+    fn no_decay_before_one_week() {
+        let (env, client, _, caller) = make_fixture();
+        let a = agent(&env);
+        client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
+        let before = client.get_reputation(&a).score;
+
+        // Advance just under one full week — no complete period elapsed.
+        env.ledger()
+            .with_mut(|l| l.timestamp += SECONDS_PER_WEEK - 1);
+        client.decay_reputation(&a);
+
+        assert_eq!(client.get_reputation(&a).score, before);
+    }
+
+    #[test]
     fn decay_applies_after_one_week() {
         let (env, client, _, caller) = make_fixture();
         let a = agent(&env);
         client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
         let before = client.get_reputation(&a).score;
 
-        // Advance 1 week + 1 second.
+        // Advance exactly one full inactivity period.
         env.ledger()
             .with_mut(|l| l.timestamp += SECONDS_PER_WEEK + 1);
         client.decay_reputation(&a);
 
         let after = client.get_reputation(&a).score;
-        // Expect 5 % reduction.
+        // 2 % reduction: score × 9_800 / 10_000
         let expected = before * (10_000 - DECAY_RATE_BPS) / 10_000;
         assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn multi_week_compound_decay() {
+        let (env, client, _, caller) = make_fixture();
+        let a = agent(&env);
+        client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
+        let before = client.get_reputation(&a).score;
+
+        // Three full inactivity periods.
+        env.ledger()
+            .with_mut(|l| l.timestamp += 3 * SECONDS_PER_WEEK + 1);
+        client.decay_reputation(&a);
+
+        let after = client.get_reputation(&a).score;
+        let expected = apply_decay(before, 3);
+        assert_eq!(after, expected);
+    }
+
+    #[test]
+    fn decay_respects_floor() {
+        let (env, client, _, caller) = make_fixture();
+        let a = agent(&env);
+        client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
+
+        // Advance a very large number of weeks so the raw formula would go to zero.
+        env.ledger()
+            .with_mut(|l| l.timestamp += 10_000 * SECONDS_PER_WEEK);
+        client.decay_reputation(&a);
+
+        let score = client.get_reputation(&a).score;
+        // Decay must not push the score below the floor of 100.00 (10_000 scaled).
+        assert_eq!(score, DECAY_SCORE_FLOOR);
     }
 
     #[test]
@@ -768,33 +826,14 @@ mod test {
     }
 
     #[test]
-    fn no_decay_before_one_week() {
-        let (env, client, _, caller) = make_fixture();
-        let a = agent(&env);
-        client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
-        let before = client.get_reputation(&a).score;
-
-        // Less than 1 week elapsed.
-        env.ledger()
-            .with_mut(|l| l.timestamp += SECONDS_PER_WEEK - 1);
-        client.decay_reputation(&a);
-
-        assert_eq!(client.get_reputation(&a).score, before);
-    }
-
-    #[test]
-    fn multi_week_compound_decay() {
-        let (env, client, _, caller) = make_fixture();
-        let a = agent(&env);
-        client.record_outcome(&caller, &a, &task(&env), &true, &0u32);
-        let before = client.get_reputation(&a).score;
-
-        env.ledger()
-            .with_mut(|l| l.timestamp += 3 * SECONDS_PER_WEEK + 1);
-        client.decay_reputation(&a);
-        let after = client.get_reputation(&a).score;
-        let expected = apply_decay(before, 3);
-        assert_eq!(after, expected);
+    fn decay_not_applied_to_unknown_agent() {
+        let (env, client, _, _) = make_fixture();
+        let unknown = Symbol::new(&env, "unknown1");
+        // Should return AgentNotFound rather than silently creating a record.
+        assert_eq!(
+            client.try_decay_reputation(&unknown),
+            Err(Ok(Error::AgentNotFound))
+        );
     }
 
     #[test]

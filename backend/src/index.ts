@@ -20,6 +20,7 @@ import { createAgentDb, getAgentDb, closeAgentDb } from "./db/agents";
 import { closeDb } from "./db/index";
 import { closeAuthDb } from "./db/auth";
 import { closeJobDb } from "./queue";
+import { TaskCleanupService } from "./queue/taskCleanup";
 import { eventBus } from "./coordinator/eventBus";
 import { createDefaultReconciliationService } from "./services/reconciliation";
 import { createLogger } from "./utils/logger";
@@ -50,6 +51,11 @@ async function main() {
     const taskResultStorage = new TaskResultStorageService(createTaskDb(getTaskDb()));
     taskResultStorage.startCleanup();
 
+    // Fail tasks abandoned in `running` (agent crash / lost job) on a timeout
+    // and release their escrow back to the submitter (issue #1047).
+    const taskCleanup = new TaskCleanupService();
+    taskCleanup.start();
+
     // Start daily payment reconciliation
     const reconciliationService = createDefaultReconciliationService();
     reconciliationService.startDaily(config.RECONCILIATION_INTERVAL_MS);
@@ -71,6 +77,7 @@ async function main() {
     setupGracefulShutdown(httpServer, close, config, {
       cleanupService,
       taskResultStorage,
+      taskCleanup,
       reconciliationService,
       globalAgentRegistry,
     });
@@ -84,6 +91,7 @@ async function main() {
 export interface GracefulShutdownExtras {
   cleanupService?: { stop(): void };
   taskResultStorage?: { stopCleanup(): void };
+  taskCleanup?: { stop(): void };
   reconciliationService?: { stop(): void };
   globalAgentRegistry?: { shutdown(): void };
 }
@@ -122,6 +130,7 @@ export function setupGracefulShutdown(
       stopAgentSync();
       extras.cleanupService?.stop();
       extras.taskResultStorage?.stopCleanup();
+      extras.taskCleanup?.stop();
       extras.reconciliationService?.stop();
 
       const timedOut = await Promise.race([

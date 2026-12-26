@@ -8,8 +8,13 @@ const meta: Meta<typeof FormField> = {
     layout: 'centered',
     docs: {
       description: {
-        component:
+        component: [
           'Labelled input or textarea with inline validation states (untouched, valid, invalid) and optional helper text.',
+          '',
+          '### Accessibility Notes (WCAG 2.1 AA)',
+          '- Every input is explicitly associated with a visible `<label htmlFor>` per [WCAG 1.3.1 Info and Relationships](https://www.w3.org/WAI/WCAG21/Understanding/info-and-relationships.html) and [WCAG 3.3.2 Labels or Instructions](https://www.w3.org/WAI/WCAG21/Understanding/labels-or-instructions.html).',
+          '- Validation error messages are programmatically linked (`aria-invalid` / `aria-describedby`) per [WCAG 3.3.1 Error Identification](https://www.w3.org/WAI/WCAG21/Understanding/error-identification.html).',
+        ].join('\n'),
       },
     },
   },

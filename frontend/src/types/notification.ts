@@ -10,6 +10,8 @@ export type NotificationType =
   | 'agent'
   | 'system';
 
+export type NotificationCategory = 'all' | 'tasks' | 'payments' | 'agents';
+
 export interface AppNotification {
   id: string;
   type: NotificationType;

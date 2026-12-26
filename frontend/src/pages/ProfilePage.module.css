@@ -38,6 +38,147 @@
   margin: 0 0 1rem;
 }
 
+/* ── Identity (avatar + editable display name) ───────────────────────── */
+/* Mobile-first: stacks avatar above editable fields */
+.identityCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+@media (min-width: 640px) {
+  .identityCard {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+}
+
+.avatarColumn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.avatarFrame {
+  width: 88px;
+  height: 88px;
+  border-radius: 9999px;
+  overflow: hidden;
+  border: 2px solid var(--border-strong, rgba(148, 163, 184, 0.35));
+  background: rgba(15, 23, 42, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avatarPlaceholderIcon {
+  color: var(--text-secondary, #94a3b8);
+}
+
+.hiddenFileInput {
+  display: none;
+}
+
+.uploadAvatarBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: var(--radius-sm, 0.375rem);
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.35));
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary, #f1f5f9);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.avatarHint {
+  font-size: 0.7rem;
+  color: var(--text-muted, #94a3b8);
+}
+
+.identityFields {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.fieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.displayNameRow,
+.inlineEditRow,
+.pendingAvatarActions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.displayNameValue {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary, #f1f5f9);
+}
+
+.nameInput {
+  flex: 1;
+  min-width: 180px;
+  padding: 0.45rem 0.7rem;
+  border-radius: var(--radius-sm, 0.375rem);
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.35));
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text-primary, #f1f5f9);
+  font-size: 0.9rem;
+}
+
+.editInlineBtn,
+.cancelEditBtn,
+.saveBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--radius-sm, 0.375rem);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.editInlineBtn,
+.cancelEditBtn {
+  background: transparent;
+  border: 1px solid var(--border-strong, rgba(148, 163, 184, 0.3));
+  color: var(--text-primary, #f1f5f9);
+}
+
+.saveBtn {
+  background: var(--accent, #6366f1);
+  border: none;
+  color: #ffffff;
+}
+
+.fieldError {
+  margin: 0.25rem 0 0;
+  font-size: 0.78rem;
+  color: #f87171;
+}
+
 /* ── Wallet address card ─────────────────────────────────────────────── */
 .addressCard {
   display: flex;
@@ -274,6 +415,27 @@
 }
 
 .prefSelect:focus {
+  border-color: var(--accent, #6366f1);
+}
+
+.tourBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.85rem;
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  border-radius: var(--radius-sm, 0.375rem);
+  color: var(--text-primary, #f1f5f9);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.tourBtn:hover {
+  background: rgba(99, 102, 241, 0.25);
   border-color: var(--accent, #6366f1);
 }
 

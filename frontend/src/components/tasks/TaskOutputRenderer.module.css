@@ -1,0 +1,192 @@
+/* TaskOutputRenderer — production renderer for raw agent outputs (#952) */
+
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border-muted, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-lg, 0.75rem);
+  background: var(--surface-primary, #11151d);
+  color: var(--text-primary, #f5f7fa);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.headerLeft {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+.headerRight {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.formatBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border-muted, rgba(255, 255, 255, 0.12));
+  border-radius: var(--radius-pill, 9999px);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-secondary, #8a93a3);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.tabs {
+  display: inline-flex;
+  padding: 0.2rem;
+  border: 1px solid var(--border-muted, rgba(255, 255, 255, 0.1));
+  border-radius: var(--radius-md, 0.5rem);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.04));
+}
+
+.tab {
+  padding: 0.35rem 0.85rem;
+  border: 0;
+  border-radius: calc(var(--radius-md, 0.5rem) - 2px);
+  background: transparent;
+  color: var(--text-secondary, #8a93a3);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tabActive {
+  background: var(--accent, #8b5cf6);
+  color: var(--text-inverse, #fff);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent, #8b5cf6);
+  outline-offset: 1px;
+}
+
+.body {
+  max-height: 28rem;
+  overflow: auto;
+  border: 1px solid var(--border-muted, rgba(255, 255, 255, 0.08));
+  border-radius: var(--radius-md, 0.5rem);
+  background: var(--surface-canvas, #0a0e14);
+}
+
+.pre {
+  margin: 0;
+  padding: 0.875rem;
+  overflow: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary, #f5f7fa);
+}
+
+.inlineCode {
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+}
+
+.markdownBody {
+  padding: 0.875rem;
+  font-size: 0.9rem;
+  line-height: 1.65;
+}
+
+.markdownBody h1,
+.markdownBody h2,
+.markdownBody h3 {
+  margin: 0.75rem 0 0.4rem;
+}
+
+.markdownBody p {
+  margin: 0.5rem 0;
+}
+
+.markdownBody ul,
+.markdownBody ol {
+  margin: 0.5rem 0 0.5rem 1.25rem;
+}
+
+.markdownBody table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.markdownBody th,
+.markdownBody td {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border-muted, rgba(255, 255, 255, 0.12));
+}
+
+.markdownBody a {
+  color: var(--accent-info, #60a5fa);
+}
+
+.empty {
+  padding: 1.5rem;
+  border: 1px dashed var(--border-muted, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-md, 0.5rem);
+  color: var(--text-secondary, #8a93a3);
+  text-align: center;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.pagerButton {
+  min-height: 2.25rem;
+  padding: 0.4rem 0.9rem;
+  border: 1px solid var(--border-primary, #2a3040);
+  border-radius: var(--radius-md, 0.5rem);
+  background: var(--surface-hover, rgba(255, 255, 255, 0.06));
+  color: var(--text-primary, #f5f7fa);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pagerButton:hover:not(:disabled) {
+  background: var(--surface-raised, #1a1f2e);
+}
+
+.pagerButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pageInfo {
+  color: var(--text-secondary, #8a93a3);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}

@@ -2,6 +2,7 @@
 name = "capability_staking"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 publish = false
 
 [lib]
@@ -22,5 +23,3 @@ debug-assertions = false
 panic = "abort"
 codegen-units = 1
 lto = true
-
-[workspace]
