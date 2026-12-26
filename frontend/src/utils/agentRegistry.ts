@@ -5,6 +5,15 @@ export type SortKey = 'price' | 'reputation'
 export type SortDir = 'asc' | 'desc'
 export type StatusFilter = 'all' | 'active' | 'inactive'
 
+/** Canonical built-in capability tags from docs/CAPABILITY_TAXONOMY.md. */
+export const CANONICAL_CAPABILITIES = [
+  'research',
+  'risk',
+  'coding',
+  'design',
+  'report',
+] as const
+
 export interface AgentFilters {
   /** Selected capabilities. An agent matches if it has at least one of these (OR). */
   capabilities: string[]
@@ -129,12 +138,9 @@ export function filterAndSortAgents(
     if (filters.priceMax != null && agent.price > filters.priceMax) continue
 
     if (filters.status !== 'all' && agent.status !== filters.status) continue
-    if (filters.repMin != null && agent.reputation < filters.repMin) return false
-    if (filters.repMax != null && agent.reputation > filters.repMax) return false
-
-    if (filters.availableOnly && agent.status !== 'active') return false
-
-    if (filters.status !== 'all' && agent.status !== filters.status) return false
+    if (filters.repMin != null && agent.reputation < filters.repMin) continue
+    if (filters.repMax != null && agent.reputation > filters.repMax) continue
+    if (filters.availableOnly && agent.status !== 'active') continue
 
     if (query) {
       const fields: WeightedField[] = [
@@ -173,7 +179,7 @@ export function filtersToSearchParams(filters: AgentFilters): Record<string, str
   const params: Record<string, string> = {}
 
   if (filters.capabilities.length > 0) {
-    params.caps = filters.capabilities.join(',')
+    params.capabilities = filters.capabilities.join(',')
   }
   if (filters.priceMin != null) params.pmin = String(filters.priceMin)
   if (filters.priceMax != null) params.pmax = String(filters.priceMax)
@@ -199,7 +205,7 @@ function parseNumber(value: string | null): number | null {
 }
 
 export function filtersFromSearchParams(params: URLSearchParams): AgentFilters {
-  const caps = params.get('caps')
+  const caps = params.get('capabilities') ?? params.get('caps')
   const status = params.get('status')
   const sort = params.get('sort')
   const dir = params.get('dir')

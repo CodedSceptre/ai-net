@@ -200,6 +200,38 @@ Rotate Stellar keypairs when an operator leaves, on suspected compromise, or on 
 
 ## 3. API Security
 
+### HTTP Security Headers
+
+The backend applies a mandatory set of HTTP security headers on every response via the `securityHeadersMiddleware` in `backend/src/api/middleware/securityHeaders.ts`. The middleware wraps [helmet](https://helmetjs.github.io/) and adds per-request CSP nonce generation.
+
+#### Headers enforced
+
+| Header | Value | Purpose |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' 'nonce-<random>'` (+ further directives) | Restricts resource loading to same-origin; allows inline scripts only when they carry the per-request nonce |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Forces HTTPS for 1 year including all subdomains |
+| `X-Frame-Options` | `DENY` | Prevents the page from being loaded in a frame on any origin |
+| `Referrer-Policy` | `strict-origin` | Sends only the origin in the `Referer` header; suppresses it on cross-origin downgrade |
+| `X-Content-Type-Options` | `nosniff` | Blocks MIME-type sniffing |
+| `X-DNS-Prefetch-Control` | `off` | Prevents background DNS lookups for links on the page |
+| `Cross-Origin-Resource-Policy` | `same-origin` | Blocks cross-origin reads of responses |
+
+#### CSP nonce
+
+A 128-bit base64url nonce is generated per request using `crypto.randomBytes`. It is:
+
+- Written to `res.locals.cspNonce` before the helmet handler runs.
+- Injected into the `script-src` directive as `'nonce-<value>'` by helmet's nonce callback.
+- Available to server-rendered templates as `res.locals.cspNonce`.
+
+Any inline `<script>` element must carry the matching `nonce` attribute. Scripts without it are blocked by the browser.
+
+#### HSTS behaviour
+
+HSTS is **enabled only in production** (`NODE_ENV=production`). In development and test environments the header is suppressed so that local HTTP servers work without warnings. If your reverse proxy (nginx, Caddy) already sets HSTS, the backend header is redundant but harmless.
+
+> ⚠️ **Warning**: Do not add the `preload` directive without first verifying that **every** subdomain of your domain will serve HTTPS permanently. The preload list is managed by browsers and very difficult to remove from.
+
 ### JWT Signing Key Rotation
 
 Rotate JWT signing keys every 90 days. Use `RS256` (asymmetric RSA) so the private signing key never needs to leave the secrets manager.

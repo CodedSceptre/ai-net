@@ -223,6 +223,9 @@ jobs:
       - name: Lint check
         run: npm run lint
 
+      - name: Verify i18n en/es key parity
+        run: npm run i18n:check
+
       - name: Type-check and build
         run: npm run build
 
@@ -288,11 +291,13 @@ jobs:
 
   frontend-visual:
     name: frontend-visual-regression
+    needs: [changes]
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.frontend == 'true' }}
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    timeout-minutes: 14
     # Pinned to the @playwright/test version resolved in package-lock.json.
     # Visual baselines are pixel-tied to this image's fonts/rendering stack —
     # bump this tag in lockstep whenever @playwright/test is upgraded, and

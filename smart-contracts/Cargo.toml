@@ -17,6 +17,12 @@ members = [
 ]
 resolver = "2"
 
+[workspace.package]
+# Minimum Supported Rust Version (MSRV) enforced by CI (.github/workflows/smart-contracts.yml).
+# Requires 1.91.0+ for soroban-sdk 28.0.0 and native wasm32v1-none target support.
+# Bumping this version requires an explicit PR with a CHANGELOG.md entry.
+rust-version = "1.91.0"
+
 [profile.release]
 opt-level = "z"
 overflow-checks = true
