@@ -1,26 +1,105 @@
-name: Contract Release Artifacts
+name: Smart Contracts (MSRV & Release Artifacts)
 
-# Builds optimized Wasm binaries for the deployable contracts and attaches
-# them (with checksums) to a published GitHub release. Day-to-day checks live
-# in ci.yml — this workflow only produces release artifacts.
+# Enforces the workspace Minimum Supported Rust Version (MSRV) on every push
+# and pull request touching smart-contracts, and builds optimized Wasm binaries
+# (with checksums and SBOMs) for published GitHub releases. Day-to-day stable
+# checks live in ci.yml.
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "smart-contracts/**"
+      - ".github/workflows/smart-contracts.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "smart-contracts/**"
+      - ".github/workflows/smart-contracts.yml"
   release:
     types: [published]
   workflow_dispatch:
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: smart-contracts-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # Keep in lockstep with [workspace.package].rust-version in smart-contracts/Cargo.toml.
+  # Bumping the MSRV must be done in an explicit PR with a CHANGELOG.md note.
+  MSRV: "1.91.0"
 
 jobs:
-  build:
-    name: Build Wasm artifacts
+  msrv:
+    name: Verify MSRV (Rust 1.91.0)
+    if: github.event_name != 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      # ── Rust resource limits ──────────────────────────────────────────
+      CARGO_BUILD_JOBS: "1"
+      RUSTFLAGS: "-C codegen-units=1"
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: smart-contracts
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify declared rust-version matches CI MSRV
+        run: |
+          declared=$(grep -E '^rust-version\s*=' Cargo.toml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "Declared workspace rust-version: ${declared}"
+          echo "CI MSRV: ${MSRV}"
+          if [[ "${declared}" != "${MSRV}" ]]; then
+            echo "::error::smart-contracts/Cargo.toml rust-version (${declared}) does not match CI MSRV (${MSRV}). Update both together in an explicit MSRV bump PR with a CHANGELOG.md note."
+            exit 1
+          fi
+          for manifest in contracts/*/Cargo.toml; do
+            if ! grep -qE '^rust-version(\.workspace)?\s*=' "$manifest"; then
+              echo "::error::Missing rust-version field in ${manifest}"
+              exit 1
+            fi
+          done
+
+      - name: Install MSRV Rust toolchain (${{ env.MSRV }})
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+          targets: wasm32v1-none
+
+      - name: Cache Rust MSRV build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: smart-contracts
+          key: msrv-${{ env.MSRV }}
+
+      - name: Build core contracts (native) on MSRV
+        run: |
+          cargo check -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow -p platform_config
+
+      - name: Build deployable Wasm targets on MSRV
+        run: |
+          cargo build -p agent-registry --target wasm32v1-none --release
+          cargo build -p error-registry --target wasm32v1-none --release
+          cargo build -p agent-bidding --target wasm32v1-none --release
+          ls -la target/wasm32v1-none/release/*.wasm
+
+      - name: Run core tests on MSRV
+        run: |
+          cargo test -p error-resolver -p error-registry -p agent-registry -p agent-bidding -p payment_escrow -p platform_config
+
+  build:
+    name: Build Wasm artifacts
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
     env:
       # ── Rust resource limits ──────────────────────────────────────────
       # Run only 1 cargo job at a time to prevent CPU/RAM saturation.

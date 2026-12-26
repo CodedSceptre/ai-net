@@ -21,7 +21,7 @@
 //!    configurable voting period (default 7 days). The current total voting
 //!    power is snapshotted into the proposal.
 //! 4. **`vote_on_proposal`** — registered agents cast exactly one vote each,
-//!    weighted by their current voting power.
+//!    weighted by their historical stake once capability staking is configured.
 //! 5. **`execute_proposal`** — after the deadline, quorum and majority are
 //!    evaluated and the proposal is finalised.
 //!
@@ -37,17 +37,49 @@ mod types;
 
 pub use errors::Error;
 pub use types::{
-    voting_power, AgentInfo, DataKey, Proposal, ProposalCreatedEvent, ProposalExecutedEvent,
-    ProposalFailedEvent, ProposalStatus, ProposalType, VoteCastEvent, VoteChoice, VoteRecord,
-    BPS_DENOMINATOR, DEFAULT_VOTING_PERIOD_SECS, MAJORITY_BPS, MAX_REPUTATION,
-    MAX_VOTING_PERIOD_SECS, MIN_VOTING_PERIOD_SECS, QUORUM_BPS, REPUTATION_POWER_UNIT,
+    voting_power,
+    AgentInfo,
+    ChangeCancelledEvent,
+    ChangeExecutedEvent,
     // Timelock exports
-    ChangeProposedEvent, ChangeExecutedEvent, ChangeCancelledEvent, GuardianApprovalEvent,
-    GuardianConfig, PendingChange, TimelockKey,
-    CHANGE_EXPIRY_LEDGERS, DEFAULT_GUARDIAN_THRESHOLD, DEFAULT_GUARDIAN_SET_SIZE, MIN_DELAY_LEDGERS,
+    ChangeProposedEvent,
+    DataKey,
+    GuardianApprovalEvent,
+    GuardianConfig,
+    PendingChange,
+    Proposal,
+    ProposalCreatedEvent,
+    ProposalExecutedEvent,
+    ProposalFailedEvent,
+    ProposalStatus,
+    ProposalType,
+    QuorumFailedEvent,
+    QuorumReachedEvent,
+    TimelockKey,
+    VoteCastEvent,
+    VoteChoice,
+    VoteRecord,
+    VotingStartedEvent,
+    BPS_DENOMINATOR,
+    CHANGE_EXPIRY_LEDGERS,
+    DEFAULT_GUARDIAN_SET_SIZE,
+    DEFAULT_GUARDIAN_THRESHOLD,
+    DEFAULT_QUORUM_THRESHOLD_BPS,
+    DEFAULT_VOTING_PERIOD_LEDGERS,
+    DEFAULT_VOTING_PERIOD_SECS,
+    MAJORITY_BPS,
+    MAX_REPUTATION,
+    MAX_VOTING_PERIOD_SECS,
+    MIN_DELAY_LEDGERS,
+    MIN_VOTING_PERIOD_SECS,
+    QUORUM_BPS,
+    REPUTATION_POWER_UNIT,
 };
 
-use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, String, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, Address, Env, IntoVal, Map, String, Symbol, TryIntoVal,
+    Val, Vec,
+};
 
 // ─── TTL constants (mirrored from agent_registry) ────────────────────────────
 
@@ -86,6 +118,28 @@ fn total_power(env: &Env) -> i128 {
         .instance()
         .get(&DataKey::TotalPower)
         .unwrap_or(0)
+}
+
+fn load_proposal(env: &Env, id: u64) -> Option<Proposal> {
+    let mut fields: Map<Symbol, Val> = env.storage().persistent().get(&DataKey::Proposal(id))?;
+    let ledger = Symbol::new(env, "snapshot_ledger");
+    if !fields.contains_key(ledger.clone()) {
+        fields.set(ledger, fields.get(Symbol::new(env, "voting_start_ledger"))?);
+        fields.set(
+            Symbol::new(env, "snapshot_staking"),
+            Option::<Address>::None.into_val(env),
+        );
+    }
+    let value: Val = fields.into_val(env);
+    value.try_into_val(env).ok()
+}
+
+fn stake_power_at(env: &Env, staking: &Address, voter: &Address, ledger: u32) -> i128 {
+    env.invoke_contract(
+        staking,
+        &Symbol::new(env, "get_voting_power_at"),
+        soroban_sdk::vec![env, voter.into_val(env), ledger.into_val(env)],
+    )
 }
 
 // ─── Contract ────────────────────────────────────────────────────────────────
@@ -251,7 +305,20 @@ impl AgentGovernanceContract {
             return Err(Error::InvalidVotingPeriod);
         }
 
-        let snapshot = total_power(&env);
+        let start_ledger = env.ledger().sequence();
+        let staking: Option<Address> = env.storage().instance().get(&DataKey::CapabilityStaking);
+        let snapshot = if let Some(contract) = &staking {
+            if stake_power_at(&env, contract, &proposer, start_ledger) <= 0 {
+                return Err(Error::InsufficientVotingPower);
+            }
+            env.invoke_contract(
+                contract,
+                &Symbol::new(&env, "get_total_voting_power_at"),
+                soroban_sdk::vec![&env, start_ledger.into_val(&env)],
+            )
+        } else {
+            total_power(&env)
+        };
         if snapshot <= 0 {
             return Err(Error::ZeroVotingPower);
         }
@@ -264,6 +331,13 @@ impl AgentGovernanceContract {
             + 1;
 
         let now = env.ledger().timestamp();
+        let period_ledgers: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::VotingPeriodLedgers)
+            .unwrap_or(DEFAULT_VOTING_PERIOD_LEDGERS);
+        let end_ledger = start_ledger.saturating_add(period_ledgers);
+
         let proposal = Proposal {
             id,
             proposer: proposer.clone(),
@@ -277,6 +351,10 @@ impl AgentGovernanceContract {
             against_power: 0,
             abstain_power: 0,
             total_power_snapshot: snapshot,
+            voting_start_ledger: start_ledger,
+            voting_end_ledger: end_ledger,
+            snapshot_ledger: start_ledger,
+            snapshot_staking: staking,
         };
 
         let key = DataKey::Proposal(id);
@@ -288,21 +366,28 @@ impl AgentGovernanceContract {
             (symbol_short!("gov"), symbol_short!("created")),
             ProposalCreatedEvent {
                 id,
-                proposer,
+                proposer: proposer.clone(),
                 proposal_type,
                 voting_ends_at: proposal.voting_ends_at,
                 total_power_snapshot: snapshot,
             },
         );
 
+        env.events().publish(
+            (Symbol::new(&env, "voting_started"),),
+            VotingStartedEvent {
+                proposal_id: id,
+                proposer,
+                voting_start_ledger: start_ledger,
+                voting_end_ledger: end_ledger,
+            },
+        );
+
         Ok(id)
     }
 
-    /// Cast a vote on an active proposal. The `voter` must be a registered
-    /// agent, must authorise the call, and must not have voted already.
-    ///
-    /// The vote weight is the agent's current voting power. Emits
-    /// `(gov, vote_cast)`.
+    /// Cast a vote once on an active proposal, using stake at creation for
+    /// proposals backed by capability staking. Emits `(gov, vote_cast)`.
     pub fn vote_on_proposal(
         env: Env,
         proposal_id: u64,
@@ -312,14 +397,8 @@ impl AgentGovernanceContract {
         require_initialized(&env)?;
         voter.require_auth();
 
-        let agent = load_agent(&env, &voter)?;
-
         let prop_key = DataKey::Proposal(proposal_id);
-        let mut proposal: Proposal = env
-            .storage()
-            .persistent()
-            .get(&prop_key)
-            .ok_or(Error::NotFound)?;
+        let mut proposal = load_proposal(&env, proposal_id).ok_or(Error::NotFound)?;
 
         if proposal.status != ProposalStatus::Active {
             return Err(Error::ProposalNotActive);
@@ -333,7 +412,15 @@ impl AgentGovernanceContract {
             return Err(Error::AlreadyVoted);
         }
 
-        let weight = agent.power;
+        let weight = if let Some(staking) = &proposal.snapshot_staking {
+            let power = stake_power_at(&env, staking, &voter, proposal.snapshot_ledger);
+            if power <= 0 {
+                return Err(Error::InsufficientVotingPower);
+            }
+            power
+        } else {
+            load_agent(&env, &voter)?.power
+        };
         match choice {
             VoteChoice::For => proposal.for_power = proposal.for_power.saturating_add(weight),
             VoteChoice::Against => {
@@ -379,16 +466,15 @@ impl AgentGovernanceContract {
         require_initialized(&env)?;
 
         let prop_key = DataKey::Proposal(proposal_id);
-        let mut proposal: Proposal = env
-            .storage()
-            .persistent()
-            .get(&prop_key)
-            .ok_or(Error::NotFound)?;
+        let mut proposal = load_proposal(&env, proposal_id).ok_or(Error::NotFound)?;
 
         if proposal.status != ProposalStatus::Active {
             return Err(Error::ProposalFinalized);
         }
-        if env.ledger().timestamp() < proposal.voting_ends_at {
+        let seq = env.ledger().sequence();
+        let time = env.ledger().timestamp();
+        // Voting period check: must have ended in both sequence and timestamp
+        if seq <= proposal.voting_end_ledger && time < proposal.voting_ends_at {
             return Err(Error::VotingPeriodActive);
         }
 
@@ -398,17 +484,60 @@ impl AgentGovernanceContract {
             .saturating_add(proposal.abstain_power);
         let decisive_power = proposal.for_power.saturating_add(proposal.against_power);
 
-        // Quorum: cast_power / snapshot >= QUORUM_BPS / BPS_DENOMINATOR.
+        let quorum_bps: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::QuorumThresholdBps)
+            .unwrap_or(DEFAULT_QUORUM_THRESHOLD_BPS);
+        let quorum_needed =
+            (proposal.total_power_snapshot.saturating_mul(quorum_bps)) / BPS_DENOMINATOR;
         let quorum_met = proposal.total_power_snapshot > 0
             && cast_power.saturating_mul(BPS_DENOMINATOR)
-                >= proposal.total_power_snapshot.saturating_mul(QUORUM_BPS);
+                >= proposal.total_power_snapshot.saturating_mul(quorum_bps);
 
         // Majority: for_power / decisive_power > MAJORITY_BPS / BPS_DENOMINATOR.
         let majority_met = decisive_power > 0
             && proposal.for_power.saturating_mul(BPS_DENOMINATOR)
                 > decisive_power.saturating_mul(MAJORITY_BPS);
 
-        let passed = quorum_met && majority_met;
+        if !quorum_met {
+            proposal.status = ProposalStatus::QuorumFailed;
+            env.storage().persistent().set(&prop_key, &proposal);
+            extend_ttl_for_key(&env, &prop_key);
+
+            env.events().publish(
+                (Symbol::new(&env, "quorum_failed"),),
+                QuorumFailedEvent {
+                    proposal_id,
+                    total_voted: cast_power,
+                    quorum_needed,
+                },
+            );
+
+            env.events().publish(
+                (symbol_short!("gov"), symbol_short!("failed")),
+                ProposalFailedEvent {
+                    id: proposal_id,
+                    quorum_met: false,
+                    majority_met,
+                    for_power: proposal.for_power,
+                    against_power: proposal.against_power,
+                    abstain_power: proposal.abstain_power,
+                },
+            );
+
+            return Ok(proposal.status);
+        }
+
+        env.events().publish(
+            (Symbol::new(&env, "quorum_reached"),),
+            QuorumReachedEvent {
+                proposal_id,
+                total_voted: cast_power,
+            },
+        );
+
+        let passed = majority_met;
         proposal.status = if passed {
             ProposalStatus::Executed
         } else {
@@ -432,8 +561,8 @@ impl AgentGovernanceContract {
                 (symbol_short!("gov"), symbol_short!("failed")),
                 ProposalFailedEvent {
                     id: proposal_id,
-                    quorum_met,
-                    majority_met,
+                    quorum_met: true,
+                    majority_met: false,
                     for_power: proposal.for_power,
                     against_power: proposal.against_power,
                     abstain_power: proposal.abstain_power,
@@ -444,11 +573,88 @@ impl AgentGovernanceContract {
         Ok(proposal.status)
     }
 
+    /// Configure proposal voting period in ledgers (Issue #408).
+    pub fn set_voting_period_ledgers(env: Env, period: u32) -> Result<(), Error> {
+        require_initialized(&env)?;
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::VotingPeriodLedgers, &period);
+        Ok(())
+    }
+
+    /// Query configured voting period in ledgers.
+    pub fn get_voting_period_ledgers(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::VotingPeriodLedgers)
+            .unwrap_or(DEFAULT_VOTING_PERIOD_LEDGERS)
+    }
+
+    /// Configure quorum threshold in basis points (Issue #408).
+    pub fn set_quorum_threshold_bps(env: Env, bps: u32) -> Result<(), Error> {
+        require_initialized(&env)?;
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::QuorumThresholdBps, &(bps as i128));
+        Ok(())
+    }
+
+    /// Query configured quorum threshold in basis points.
+    pub fn get_quorum_threshold_bps(env: Env) -> u32 {
+        let bps: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::QuorumThresholdBps)
+            .unwrap_or(DEFAULT_QUORUM_THRESHOLD_BPS);
+        bps as u32
+    }
+
+    /// Configure platform_config contract address (Issue #408).
+    pub fn set_platform_config(env: Env, platform_config: Address) -> Result<(), Error> {
+        require_initialized(&env)?;
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::PlatformConfig, &platform_config);
+        Ok(())
+    }
+
+    /// Set the staking contract used for future proposals.
+    pub fn set_capability_staking(env: Env, staking: Address) -> Result<(), Error> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(Error::NotInitialized)?;
+        admin.require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::CapabilityStaking, &staking);
+        Ok(())
+    }
+
     // ── View functions ──────────────────────────────────────────────────
 
     /// Return the proposal record for `id`, if it exists.
     pub fn get_proposal(env: Env, id: u64) -> Option<Proposal> {
-        env.storage().persistent().get(&DataKey::Proposal(id))
+        load_proposal(&env, id)
     }
 
     /// Return a specific agent's vote on a proposal, if cast.
@@ -500,9 +706,7 @@ impl AgentGovernanceContract {
         admin.require_auth();
 
         let delay = min_delay_ledgers.unwrap_or(MIN_DELAY_LEDGERS);
-        env.storage()
-            .instance()
-            .set(&TimelockKey::MinDelay, &delay);
+        env.storage().instance().set(&TimelockKey::MinDelay, &delay);
         Ok(())
     }
 
@@ -532,7 +736,10 @@ impl AgentGovernanceContract {
             return Err(Error::ZeroVotingPower); // reuse: invalid threshold
         }
 
-        let config = GuardianConfig { guardians, threshold };
+        let config = GuardianConfig {
+            guardians,
+            threshold,
+        };
         env.storage()
             .instance()
             .set(&TimelockKey::GuardianConfig, &config);
@@ -598,9 +805,11 @@ impl AgentGovernanceContract {
 
         let key = TimelockKey::PendingChange(change_id);
         env.storage().temporary().set(&key, &change);
-        env.storage()
-            .temporary()
-            .extend_ttl(&key, CHANGE_EXPIRY_LEDGERS - 1, CHANGE_EXPIRY_LEDGERS);
+        env.storage().temporary().extend_ttl(
+            &key,
+            CHANGE_EXPIRY_LEDGERS - 1,
+            CHANGE_EXPIRY_LEDGERS,
+        );
 
         env.events().publish(
             (symbol_short!("gov"), symbol_short!("chg_prop")),
@@ -647,11 +856,10 @@ impl AgentGovernanceContract {
 
         let current_ledger = env.ledger().sequence();
         let emergency = change.guardian_approvals >= {
-            let cfg: Option<GuardianConfig> = env
-                .storage()
-                .instance()
-                .get(&TimelockKey::GuardianConfig);
-            cfg.map(|c| c.threshold).unwrap_or(DEFAULT_GUARDIAN_THRESHOLD)
+            let cfg: Option<GuardianConfig> =
+                env.storage().instance().get(&TimelockKey::GuardianConfig);
+            cfg.map(|c| c.threshold)
+                .unwrap_or(DEFAULT_GUARDIAN_THRESHOLD)
         };
 
         if !emergency && current_ledger < change.execute_after_ledger {
@@ -747,9 +955,11 @@ impl AgentGovernanceContract {
 
         // Record the approval.
         env.storage().temporary().set(&approval_key, &true);
-        env.storage()
-            .temporary()
-            .extend_ttl(&approval_key, CHANGE_EXPIRY_LEDGERS - 1, CHANGE_EXPIRY_LEDGERS);
+        env.storage().temporary().extend_ttl(
+            &approval_key,
+            CHANGE_EXPIRY_LEDGERS - 1,
+            CHANGE_EXPIRY_LEDGERS,
+        );
 
         // Increment approval count on the pending change.
         let change_key = TimelockKey::PendingChange(change_id);
@@ -768,9 +978,11 @@ impl AgentGovernanceContract {
 
         change.guardian_approvals = change.guardian_approvals.saturating_add(1);
         env.storage().temporary().set(&change_key, &change);
-        env.storage()
-            .temporary()
-            .extend_ttl(&change_key, CHANGE_EXPIRY_LEDGERS - 1, CHANGE_EXPIRY_LEDGERS);
+        env.storage().temporary().extend_ttl(
+            &change_key,
+            CHANGE_EXPIRY_LEDGERS - 1,
+            CHANGE_EXPIRY_LEDGERS,
+        );
 
         env.events().publish(
             (symbol_short!("gov"), symbol_short!("grd_appr")),
@@ -793,9 +1005,7 @@ impl AgentGovernanceContract {
 
     /// Return the current guardian configuration, if set.
     pub fn get_guardian_config(env: Env) -> Option<GuardianConfig> {
-        env.storage()
-            .instance()
-            .get(&TimelockKey::GuardianConfig)
+        env.storage().instance().get(&TimelockKey::GuardianConfig)
     }
 
     /// Return the configured minimum timelock delay in ledgers.

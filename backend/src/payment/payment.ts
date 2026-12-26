@@ -1,3 +1,5 @@
+import { observePayment, observePaymentFailure } from "../services/dashboardMetrics";
+import { assertStellarTransactionAllowed, trackStellarTransaction } from "../api/middleware/shutdownMiddleware";
 import {
   Keypair,
   Server,
@@ -18,8 +20,10 @@ import { tracingService } from "../services/tracing";
 import { currentTraceId } from "../services/traceContext";
 import { getConfig } from "../config";
 import { SequenceNumberManager } from "./sequenceManager";
+import { metricsService } from "../services/metrics";
 
 const MAX_RETRIES = 5;
+const MAX_SEQUENCE_CONFLICT_RETRIES = 3;
 
 /**
  * Determines whether a Horizon submission error is safe to retry.
@@ -87,7 +91,7 @@ function isBadSeq(err: unknown): boolean {
         };
       }
     )?.response?.data?.extras?.result_codes?.transaction ?? "";
-  return extras === "tx_bad_seq";
+  return extras === "tx_bad_seq" || /tx_bad_seq|bad sequence/i.test(String((err as { message?: string })?.message ?? ""));
 }
 
 export interface PaymentServiceHooks {
@@ -164,60 +168,70 @@ export class PaymentService {
     amountXLM: number,
     correlationId?: string
   ): Promise<string> {
-    const traceId = correlationId ?? currentTraceId();
-    const span = traceId
-      ? tracingService.startSpan(traceId, 'payment', 'lock', { taskId, nodeId, amountXLM })
-      : null;
+    return trackStellarTransaction(async () => {
+      const traceId = correlationId ?? currentTraceId();
+      const span = traceId
+        ? tracingService.startSpan(traceId, 'payment', 'lock', { taskId, nodeId, amountXLM })
+        : null;
 
-    try {
-      const balanceId = await this.sequenceManager.withAccount(
-        coordinatorKeypair.publicKey(),
-        async () => {
-          const amountStroops = xlmToStroops(amountXLM);
-          const amountStr = stroopsToXlm(amountStroops);
+      try {
+        const balanceId = await this.withSequenceRetry(
+          coordinatorKeypair.publicKey(),
+          async () => {
+            const amountStroops = xlmToStroops(amountXLM);
+            const amountStr = stroopsToXlm(amountStroops);
 
-          /**
-           * Inner helper: load account, build, sign, and submit a lock tx.
-           * Extracted so we can retry once on tx_bad_seq with a freshly loaded
-           * account (and therefore a fresh sequence number).
-           */
-          const buildAndSubmit = async (): Promise<string> => {
-            const account = await withRetry(() =>
-              this.server.loadAccount(coordinatorKeypair.publicKey())
-            );
+            /**
+             * Inner helper: load account, build, sign, and submit a lock tx.
+             * Extracted so we can retry once on tx_bad_seq with a freshly loaded
+             * account (and therefore a fresh sequence number).
+             */
+            const buildAndSubmit = async (): Promise<string> => {
+              const account = await withRetry(() =>
+                this.server.loadAccount(coordinatorKeypair.publicKey())
+              );
 
-            const tx = new TransactionBuilder(account, {
-              fee: BASE_FEE,
-              networkPassphrase: this.networkPassphrase,
-            })
-              .addOperation(
-                Operation.createClaimableBalance({
-                  asset: Asset.native(),
-                  amount: amountStr,
-                  claimants: [
-                    new Claimant(agentPublicKey, Claimant.predicateUnconditional()),
-                    new Claimant(coordinatorKeypair.publicKey(), Claimant.predicateUnconditional()),
-                  ],
-                })
-              )
-              .setTimeout(30)
-              .build();
+              const tx = new TransactionBuilder(account, {
+                fee: BASE_FEE,
+                networkPassphrase: this.networkPassphrase,
+              })
+                .addOperation(
+                  Operation.createClaimableBalance({
+                    asset: Asset.native(),
+                    amount: amountStr,
+                    claimants: [
+                      new Claimant(agentPublicKey, Claimant.predicateUnconditional()),
+                      new Claimant(coordinatorKeypair.publicKey(), Claimant.predicateUnconditional()),
+                    ],
+                  })
+                )
+                .setTimeout(30)
+                .build();
 
-            // Derive balance ID before signing — deterministic from the operation
-            const bid = tx.getClaimableBalanceId(0);
-            tx.sign(coordinatorKeypair);
-            await withRetry(() => this.server.submitTransaction(tx));
+              // Derive balance ID before signing — deterministic from the operation
+              const bid = tx.getClaimableBalanceId(0);
+              tx.sign(coordinatorKeypair);
+              assertStellarTransactionAllowed();
+              await withRetry(() => this.server.submitTransaction(tx));
+              return bid;
+            };
+
+            const bid = await buildAndSubmit();
+
+            this.db.insert({
+              taskId,
+              nodeId,
+              balanceId: bid,
+              status: "locked",
+              amountStroops,
+              txHash: null,
+            });
+
             return bid;
-          };
+          },
+        );
 
-          let bid: string;
-          try {
-            bid = await buildAndSubmit();
-          } catch (err) {
-            if (!isBadSeq(err)) throw err;
-            // Sequence number conflict — reload account and retry once.
-            bid = await buildAndSubmit();
-          }
+          const bid = await buildAndSubmit();
 
           this.db.insert({
             taskId,
@@ -228,16 +242,25 @@ export class PaymentService {
             txHash: null,
           });
 
+          observePayment("locked", amountStroops);
           return bid;
-        }
+        },
       );
 
       if (span) tracingService.endSpan(span.spanId, 'completed', { balanceId });
       return balanceId;
     } catch (err) {
+      observePaymentFailure();
       if (span) tracingService.endSpan(span.spanId, 'failed', { error: String(err) });
       throw err;
     }
+        if (span) tracingService.endSpan(span.spanId, 'completed', { balanceId });
+        return balanceId;
+      } catch (err) {
+        if (span) tracingService.endSpan(span.spanId, 'failed', { error: String(err) });
+        throw err;
+      }
+    });
   }
 
   /**
@@ -261,40 +284,45 @@ export class PaymentService {
     coordinatorKeypair: Keypair,
     correlationId?: string
   ): Promise<string> {
+    const startedAt = process.hrtime.bigint();
     const record = this.db.findByKey(taskId, nodeId);
     if (!record) throw new Error(`No payment record for task=${taskId} node=${nodeId}`);
+    return trackStellarTransaction(async () => {
+      const record = this.db.findByKey(taskId, nodeId);
+      if (!record) throw new Error(`No payment record for task=${taskId} node=${nodeId}`);
 
-    // Idempotency: return existing hash without a second Stellar tx
-    if (record.status === "released" && record.txHash) {
-      return record.txHash;
-    }
+      // Idempotency: return existing hash without a second Stellar tx
+      if (record.status === "released" && record.txHash) {
+        return record.txHash;
+      }
 
-    const traceId = correlationId ?? currentTraceId();
-    const span = traceId
-      ? tracingService.startSpan(traceId, 'payment', 'release', { taskId, nodeId })
-      : null;
+      const traceId = correlationId ?? currentTraceId();
+      const span = traceId
+        ? tracingService.startSpan(traceId, 'payment', 'release', { taskId, nodeId })
+        : null;
 
-    try {
-      const account = await withRetry(() =>
-        this.server.loadAccount(coordinatorKeypair.publicKey())
-      );
+      try {
+        const txHash = await this.withSequenceRetry(
+          coordinatorKeypair.publicKey(),
+          async () => {
+            const account = await withRetry(() => this.server.loadAccount(coordinatorKeypair.publicKey()));
+            const tx = new TransactionBuilder(account, {
+              fee: BASE_FEE,
+              networkPassphrase: this.networkPassphrase,
+            })
+              .addOperation(Operation.claimClaimableBalance({ balanceId: record.balanceId }))
+              .setTimeout(30)
+              .build();
+            tx.sign(coordinatorKeypair);
+            assertStellarTransactionAllowed();
+            const result = await withRetry(() => this.server.submitTransaction(tx));
+            return (result as unknown as { hash: string }).hash;
+          },
+        );
 
-      const tx = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(
-          Operation.claimClaimableBalance({ balanceId: record.balanceId })
-        )
-        .setTimeout(30)
-        .build();
+        this.db.updateStatus(taskId, nodeId, "released", txHash);
 
-      tx.sign(coordinatorKeypair);
-
-      const result = await withRetry(() => this.server.submitTransaction(tx));
-      const txHash = (result as unknown as { hash: string }).hash;
-
-      this.db.updateStatus(taskId, nodeId, "released", txHash);
+      observePayment("released", record.amountStroops, Number(process.hrtime.bigint() - startedAt) / 1e9);
 
       this.hooks.reconciliationHook?.({
         ...record,
@@ -305,9 +333,23 @@ export class PaymentService {
       if (span) tracingService.endSpan(span.spanId, 'completed', { txHash });
       return txHash;
     } catch (err) {
+      observePaymentFailure();
       if (span) tracingService.endSpan(span.spanId, 'failed', { error: String(err) });
       throw err;
     }
+        this.hooks.reconciliationHook?.({
+          ...record,
+          status: "released",
+          txHash,
+        });
+
+        if (span) tracingService.endSpan(span.spanId, 'completed', { txHash });
+        return txHash;
+      } catch (err) {
+        if (span) tracingService.endSpan(span.spanId, 'failed', { error: String(err) });
+        throw err;
+      }
+    });
   }
 
   /**
@@ -331,34 +373,42 @@ export class PaymentService {
     nodeId: string,
     coordinatorKeypair: Keypair
   ): Promise<string> {
-    const record = this.db.findByKey(taskId, nodeId);
-    if (!record) throw new Error(`No payment record for task=${taskId} node=${nodeId}`);
+    return trackStellarTransaction(async () => {
+      const record = this.db.findByKey(taskId, nodeId);
+      if (!record) throw new Error(`No payment record for task=${taskId} node=${nodeId}`);
 
-    if (record.status === "released") {
-      throw new PaymentAlreadyReleasedError(taskId, nodeId);
+      if (record.status === "released") {
+        throw new PaymentAlreadyReleasedError(taskId, nodeId);
+      }
+
+    try {
+      const txHash = await this.withSequenceRetry(
+        coordinatorKeypair.publicKey(),
+        async () => {
+          const account = await withRetry(() => this.server.loadAccount(coordinatorKeypair.publicKey()));
+          const tx = new TransactionBuilder(account, {
+            fee: BASE_FEE,
+            networkPassphrase: this.networkPassphrase,
+          })
+            .addOperation(Operation.claimClaimableBalance({ balanceId: record.balanceId }))
+            .setTimeout(30)
+            .build();
+          tx.sign(coordinatorKeypair);
+          assertStellarTransactionAllowed();
+          const result = await withRetry(() => this.server.submitTransaction(tx));
+          return (result as unknown as { hash: string }).hash;
+        },
+      );
+
+      this.db.updateStatus(taskId, nodeId, "refunded", txHash);
+      observePayment("refunded", record.amountStroops);
+      return txHash;
+    } catch (error) {
+      observePaymentFailure();
+      throw error;
     }
-
-    const account = await withRetry(() =>
-      this.server.loadAccount(coordinatorKeypair.publicKey())
-    );
-
-    const tx = new TransactionBuilder(account, {
-      fee: BASE_FEE,
-      networkPassphrase: this.networkPassphrase,
-    })
-      .addOperation(
-        Operation.claimClaimableBalance({ balanceId: record.balanceId })
-      )
-      .setTimeout(30)
-      .build();
-
-    tx.sign(coordinatorKeypair);
-
-    const result = await withRetry(() => this.server.submitTransaction(tx));
-    const txHash = (result as unknown as { hash: string }).hash;
-
-    this.db.updateStatus(taskId, nodeId, "refunded", txHash);
-    return txHash;
+      return txHash;
+    });
   }
 
   /**
@@ -370,5 +420,21 @@ export class PaymentService {
    */
   getPaymentStatus(taskId: string, nodeId: string): PaymentRecord | undefined {
     return this.db.findByKey(taskId, nodeId);
+  }
+
+  private withSequenceRetry<T>(publicKey: string, submit: () => Promise<T>): Promise<T> {
+    return this.sequenceManager.withAccount(publicKey, async () => {
+      let retries = 0;
+      while (true) {
+        try {
+          return await submit();
+        } catch (error) {
+          if (!isBadSeq(error)) throw error;
+          metricsService.recordStellarSequenceConflict();
+          if (retries >= MAX_SEQUENCE_CONFLICT_RETRIES) throw error;
+          retries += 1;
+        }
+      }
+    });
   }
 }

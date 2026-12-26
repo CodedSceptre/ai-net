@@ -13,6 +13,7 @@ Unchecked items must have a tracked issue with owner and ETA.
 - [ ] **T4** — Input validation: all API endpoints use Zod/schema validation on request body
 - [ ] **T5** — SQL injection prevention: all queries use parameterized statements (no string concatenation)
 - [ ] **T6** — XSS prevention: frontend HTML is escaped; no `dangerouslySetInnerHTML` on untrusted content
+- [ ] **T6a** — HTTP security headers: `securityHeadersMiddleware` active; CSP, HSTS, X-Frame-Options DENY, Referrer-Policy strict-origin all present (see [SECURITY_HARDENING.md §3](./SECURITY_HARDENING.md#http-security-headers))
 - [ ] **T7** — CSRF: SameSite=Strict cookies on all auth tokens
 - [ ] **T8** — Rate limiting: all API endpoints have rate limits configured
 - [ ] **T9** — Error messages: no stack traces or internal details leaked to clients
@@ -60,6 +61,20 @@ Unchecked items must have a tracked issue with owner and ETA.
 - [ ] **C3** — TypeScript compilation succeeds with zero errors
 - [ ] **C4** — Test coverage >= 80% for new code
 - [ ] **C5** — No new `console.log` or `debug` statements in committed code
+
+---
+
+## On-Chain Threat Controls
+
+Added per on-chain threat analysis in `docs/THREAT_MODEL.md` §8–10.
+
+- [ ] **OC1** — Payment: `releasePayment` rejects escrow not in `Locked` state (prevents partial-release drain)
+- [ ] **OC2** — Registry: all list/query functions enforce a hard `max_items` limit ≤ 100 (prevents gas exhaustion DoS)
+- [ ] **OC3** — Upgrade Manager: admin keypair stored in HSM/KMS for mainnet (not in environment variables)
+- [ ] **OC4** — Bidding: `reveal_bid` validates the revealer matches the original committer address (prevents bid sniping)
+- [ ] **OC5** — Registry: reputation score increments require off-chain quality validation (prevents fake-task inflation)
+- [ ] **OC6** — Upgrade Manager: `propose_upgrade` → `execute_upgrade` enforces minimum 48-hour on-chain timelock
+- [ ] **OC7** — Oracle: no external price feed used without TWAP median and ≥5 independent feeders (or no oracle used)
 
 ---
 

@@ -24,12 +24,29 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  /* Minimum 44×44px tap target on mobile */
+  width: 44px;
+  height: 44px;
   background: none;
   border: none;
   cursor: pointer;
-  padding: 0;
+  padding: 10px;
+  border-radius: var(--radius-md, 6px);
+  transition: background 0.15s ease;
+}
+
+.hamburger:hover {
+  background: var(--bg-secondary);
+}
+
+.hamburger:active {
+  background: var(--bg-surface-alt, #e2e8f0);
+  transform: scale(0.94);
+}
+
+.hamburger:focus-visible {
+  outline: 2px solid var(--accent, #3b82f6);
+  outline-offset: 2px;
 }
 
 .hamburger span {
@@ -374,4 +391,36 @@
   .wallet-method {
     display: none;
   }
+}
+
+/* ── WS status indicator ─────────────────────────────────────────────────── */
+.ws-status-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm, 4px);
+  background: var(--surface-muted, rgba(255,255,255,0.05));
+  white-space: nowrap;
+}
+
+@keyframes ws-pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.35; }
+}
+
+.tour-settings {
+  position: relative;
+}
+
+.tour-settings-menu {
+  position: absolute;
+  right: 0;
+  z-index: 10;
+  white-space: nowrap;
+  padding: 0.5rem;
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-strong);
 }

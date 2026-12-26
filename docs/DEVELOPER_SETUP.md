@@ -12,8 +12,8 @@ Install the following foundational toolchains before starting:
 |---|---|---|---|
 | **Node.js** | `v20.x LTS` (or `v22.x`) | Backend API & Next.js Frontend | [nodejs.org](https://nodejs.org/) |
 | **npm** | `v10.x+` | Package management | Included with Node.js |
-| **Rust & Cargo** | `v1.80.0+` | Soroban Smart Contracts | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| **WASM Target** | `wasm32-unknown-unknown` | Compiling Rust to WebAssembly | `rustup target add wasm32-unknown-unknown` |
+| **Rust & Cargo** | `v1.91.0+` (enforced MSRV) | Soroban Smart Contracts (verified in `.github/workflows/smart-contracts.yml`) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| **WASM Target** | `wasm32v1-none` | Compiling Soroban contracts to WebAssembly | `rustup target add wasm32v1-none` |
 | **Stellar CLI** | `v21.x+` | Soroban contract deployments & RPC | `cargo install --locked stellar-cli --features opt` |
 | **Docker & Compose** | `v24.x+` / Compose `v2.x+` | PostgreSQL, Redis, and local node | [docker.com](https://www.docker.com/) |
 
@@ -120,6 +120,10 @@ cargo test
 ---
 
 ## 4. Wallet Setup (Freighter Browser Extension)
+
+For the dedicated 10-minute guide, including testnet funding alternatives,
+network verification, mobile-wallet limitations, and troubleshooting, see the
+[Freighter Wallet Setup Guide](WALLET_SETUP.md).
 
 To test the frontend with on-chain payments:
 
@@ -234,3 +238,7 @@ docker pull ghcr.io/<owner>/ai-net/backend:staging
 # Or a specific commit
 docker pull ghcr.io/<owner>/ai-net/backend:sha-<full-commit-sha>
 ```
+
+## Troubleshooting
+
+See the [troubleshooting FAQ](FAQ.md) for common developer and operator errors.

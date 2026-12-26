@@ -1,7 +1,8 @@
 extern crate std;
 
 #[cfg(test)]
-mod test {
+mod legacy {
+mod lifecycle {
     use crate::{
         CapabilityStakingContract, CapabilityStakingContractClient, DEFAULT_MIN_STAKE_STROOPS,
         UNBONDING_PERIOD_LEDGERS,
@@ -14,7 +15,12 @@ mod test {
     // ── Test Helpers ──────────────────────────────────────────────────────────
 
     /// Deploy and initialise the contract, returning (env, client, admin, treasury).
-    fn setup() -> (Env, CapabilityStakingContractClient<'static>, Address, Address) {
+    fn setup() -> (
+        Env,
+        CapabilityStakingContractClient<'static>,
+        Address,
+        Address,
+    ) {
         let env = Env::default();
         env.mock_all_auths();
 
@@ -24,7 +30,8 @@ mod test {
         let admin = Address::generate(&env);
         let treasury = Address::generate(&env);
 
-        client.initialize(&admin, &treasury);
+        client.initialize(&admin, &treasury, &admin);
+        client.initialize(&admin, &treasury, &Address::generate(&env));
 
         (env, client, admin, treasury)
     }
@@ -46,7 +53,8 @@ mod test {
     fn test_initialize_twice_panics() {
         let (env, client, admin, treasury) = setup();
         // Second initialisation must panic.
-        client.initialize(&admin, &treasury);
+        client.initialize(&admin, &treasury, &admin);
+        client.initialize(&admin, &treasury, &Address::generate(&env));
         let _ = env;
     }
 
@@ -256,7 +264,8 @@ mod test {
 
         // Move forward by only half the unbonding period.
         env.ledger().with_mut(|li| {
-            li.sequence_number = 1000 + (UNBONDING_PERIOD_LEDGERS / 2) as u64;
+            li.sequence_number = 1000 + (UNBONDING_PERIOD_LEDGERS / 2);
+            li.sequence_number = 1000 + UNBONDING_PERIOD_LEDGERS / 2;
         });
 
         // This must panic.
@@ -278,7 +287,7 @@ mod test {
 
         // Jump past the full unbonding period.
         env.ledger().with_mut(|li| {
-            li.sequence_number = 1000 + UNBONDING_PERIOD_LEDGERS as u64 + 1;
+            li.sequence_number = 1000 + UNBONDING_PERIOD_LEDGERS + 1;
         });
 
         // Should succeed without panic.
@@ -303,7 +312,7 @@ mod test {
 
         // Set ledger to exactly claimable_at.
         env.ledger().with_mut(|li| {
-            li.sequence_number = 500 + UNBONDING_PERIOD_LEDGERS as u64;
+            li.sequence_number = 500 + UNBONDING_PERIOD_LEDGERS;
         });
 
         client.claim_unbonded(&owner, &agent_id, &capability);
@@ -507,5 +516,373 @@ mod test {
         // 7 days * 24 hours * 3600 seconds / 5 seconds per ledger = 120_960
         let expected: u32 = 7 * 24 * 3600 / 5;
         assert_eq!(UNBONDING_PERIOD_LEDGERS, expected);
+    }
+
+    // ── SlashReason / slash_by_reason ─────────────────────────────────────────
+
+    use crate::{AddressStakeRecord, DataKey, SlashReason};
+    use soroban_sdk::Bytes;
+
+    /// Deploy and initialise the contract with an explicit token address for
+    /// slash tests. Returns (env, client, contract_id, dr_contract).
+    fn setup_slash() -> (
+        Env,
+        CapabilityStakingContractClient<'static>,
+        soroban_sdk::Address,
+        soroban_sdk::Address,
+    ) {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let contract_id = env.register(CapabilityStakingContract, ());
+        let client = CapabilityStakingContractClient::new(&env, &contract_id);
+
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let token = Address::generate(&env);
+        client.initialize(&admin, &treasury, &token);
+
+        let dr = Address::generate(&env);
+        client.set_dispute_resolution(&dr);
+
+        (env, client, contract_id, dr)
+    }
+
+    /// Directly write an `AddressStakeRecord` into the contract's persistent
+    /// storage, bypassing `stake_bond` (which uses Symbol-keyed records).
+    fn seed_address_stake(
+        env: &Env,
+        contract_id: &Address,
+        agent_id: &Address,
+        capability: &Bytes,
+        amount: i128,
+    ) {
+        let key = DataKey::AddressStakeRecord(agent_id.clone(), capability.clone());
+        let record = AddressStakeRecord {
+            agent_id: agent_id.clone(),
+            capability: capability.clone(),
+            amount_stroops: amount,
+            staked_at: env.ledger().sequence(),
+        };
+        env.as_contract(contract_id, || {
+            env.storage().persistent().set(&key, &record);
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "slash percentage mismatch")]
+    fn test_slash_by_reason_wrong_percentage_panics() {
+        let (env, client, contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let cap = Bytes::from_slice(&env, b"research");
+
+        seed_address_stake(&env, &contract_id, &agent, &cap, 1_000_000_000);
+
+        // TaskFailure requires 5%; passing 10 must panic.
+        client.slash_by_reason(&agent, &cap, &SlashReason::TaskFailure, &10u32);
+    }
+
+    #[test]
+    fn test_slash_by_reason_task_failure_takes_5_percent() {
+        let (env, client, contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let cap = Bytes::from_slice(&env, b"research");
+        let initial: i128 = 1_000_000_000; // 100 XLM in stroops
+
+        seed_address_stake(&env, &contract_id, &agent, &cap, initial);
+
+        client.slash_by_reason(&agent, &cap, &SlashReason::TaskFailure, &5u32);
+
+        let history = client.get_slash_history(&agent);
+        assert_eq!(history.len(), 1);
+        let entry = history.get(0).unwrap();
+        assert_eq!(entry.amount_slashed, initial * 5 / 100);
+        assert_eq!(entry.remaining_stake, initial - initial * 5 / 100);
+        assert_eq!(entry.reason, SlashReason::TaskFailure);
+    }
+
+    #[test]
+    fn test_slash_by_reason_sla_breach_takes_25_percent() {
+        let (env, client, contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let cap = Bytes::from_slice(&env, b"coding");
+        let initial: i128 = 1_000_000_000;
+
+        seed_address_stake(&env, &contract_id, &agent, &cap, initial);
+
+        client.slash_by_reason(&agent, &cap, &SlashReason::SLABreach, &25u32);
+
+        let history = client.get_slash_history(&agent);
+        assert_eq!(history.len(), 1);
+        let entry = history.get(0).unwrap();
+        assert_eq!(entry.amount_slashed, initial * 25 / 100);
+        assert_eq!(entry.remaining_stake, initial - initial * 25 / 100);
+        assert_eq!(entry.reason, SlashReason::SLABreach);
+    }
+
+    #[test]
+    fn test_slash_by_reason_fraud_takes_100_percent_and_blacklists() {
+        let (env, client, contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let cap = Bytes::from_slice(&env, b"risk");
+        let initial: i128 = 500_000_000;
+
+        seed_address_stake(&env, &contract_id, &agent, &cap, initial);
+
+        client.slash_by_reason(&agent, &cap, &SlashReason::FraudProven, &100u32);
+
+        // Entire stake slashed.
+        let history = client.get_slash_history(&agent);
+        assert_eq!(history.len(), 1);
+        let entry = history.get(0).unwrap();
+        assert_eq!(entry.amount_slashed, initial);
+        assert_eq!(entry.remaining_stake, 0);
+        assert_eq!(entry.reason, SlashReason::FraudProven);
+
+        // Agent must be blacklisted after a full fraud slash.
+        assert!(client.is_blacklisted(&agent));
+    }
+
+    #[test]
+    fn test_get_slash_history_empty_for_new_agent() {
+        let (env, client, _contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let history = client.get_slash_history(&agent);
+        assert_eq!(history.len(), 0);
+    }
+
+    #[test]
+    fn test_slash_history_accumulates_multiple_slashes() {
+        let (env, client, contract_id, _dr) = setup_slash();
+        let agent = Address::generate(&env);
+        let cap1 = Bytes::from_slice(&env, b"research");
+        let cap2 = Bytes::from_slice(&env, b"coding");
+
+        seed_address_stake(&env, &contract_id, &agent, &cap1, 1_000_000_000);
+        seed_address_stake(&env, &contract_id, &agent, &cap2, 2_000_000_000);
+
+        client.slash_by_reason(&agent, &cap1, &SlashReason::TaskFailure, &5u32);
+        client.slash_by_reason(&agent, &cap2, &SlashReason::SLABreach, &25u32);
+
+        let history = client.get_slash_history(&agent);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.get(0).unwrap().reason, SlashReason::TaskFailure);
+        assert_eq!(history.get(1).unwrap().reason, SlashReason::SLABreach);
+    }
+}
+
+mod delegation {
+    use crate::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+
+    #[contract]
+    struct RegistryFixture;
+
+    #[contractimpl]
+    impl RegistryFixture {
+        pub fn get_agent_owner(env: Env, agent: Symbol) -> Option<Address> {
+            env.storage().instance().get(&agent)
+        }
+    }
+
+    fn setup() -> (
+        Env,
+        CapabilityStakingContractClient<'static>,
+        Address,
+        Address,
+        Address,
+    ) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let agent = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let admin = Address::generate(&env);
+        let asset = env
+            .register_stellar_asset_contract_v2(admin.clone())
+            .address();
+        let id = env.register(CapabilityStakingContract, ());
+        let client = CapabilityStakingContractClient::new(&env, &id);
+        let registry = env.register(RegistryFixture, ());
+        let name = symbol_short!("agent");
+        env.as_contract(&registry, || env.storage().instance().set(&name, &agent));
+        client.initialize(&admin, &treasury, &asset);
+        client.set_registry(&registry);
+        client.set_dispute_resolution(&admin);
+        client.bind_agent(&agent, &name);
+        (env, client, agent, asset, treasury)
+    }
+
+    fn fund(
+        env: &Env,
+        client: &CapabilityStakingContractClient<'_>,
+        asset: &Address,
+        owner: &Address,
+        amount: i128,
+    ) {
+        token::StellarAssetClient::new(env, asset).mint(owner, &amount);
+        client.fund_stake(owner, &amount);
+    }
+
+    #[test]
+    fn rewards_and_slashes_follow_three_delegators() {
+        let (env, client, agent, asset, treasury) = setup();
+        fund(&env, &client, &asset, &agent, 60);
+        let contributors = [
+            Address::generate(&env),
+            Address::generate(&env),
+            Address::generate(&env),
+        ];
+        for (owner, amount) in contributors.iter().zip([10, 20, 10]) {
+            fund(&env, &client, &asset, owner, amount);
+            client.delegate_stake(owner, &agent, &amount);
+            assert_eq!(client.get_effective_stake(owner), 0);
+        }
+        assert_eq!(client.get_effective_stake(&agent), 100);
+        let cap = symbol_short!("research");
+        client.set_min_stake(&cap, &100);
+        assert!(client.is_sufficiently_staked(&symbol_short!("agent"), &cap));
+        let payer = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &asset).mint(&payer, &100);
+        client.distribute_rewards(&payer, &agent, &100);
+        let tokens = token::Client::new(&env, &asset);
+        assert_eq!(tokens.balance(&agent), 60);
+        for (owner, amount) in contributors.iter().zip([10, 20, 10]) {
+            assert_eq!(tokens.balance(owner), amount);
+        }
+
+        client.undelegate_stake(&contributors[1], &agent, &10);
+        client.slash(&agent, &Bytes::new(&env), &20, &Bytes::new(&env));
+        assert_eq!(tokens.balance(&treasury), 20);
+        assert_eq!(client.get_effective_stake(&agent), 72);
+        let delegated = client.get_delegations(&agent);
+        for record in delegated {
+            assert_eq!(record.amount, 8);
+        }
+        env.ledger().set_timestamp(DELEGATION_UNBONDING_SECS - 1);
+        assert_eq!(
+            client.try_claim_undelegated(&contributors[1], &agent),
+            Err(Ok(Error::UnbondingPeriodActive))
+        );
+        env.ledger().set_timestamp(DELEGATION_UNBONDING_SECS);
+        assert_eq!(client.claim_undelegated(&contributors[1], &agent), 8);
+        assert_eq!(client.get_effective_stake(&contributors[1]), 8);
+    }
+
+    #[test]
+    fn limits_delegators_and_reuses_claimed_slots() {
+        let (env, client, agent, asset, _) = setup();
+        let mut first = None;
+        for _ in 0..MAX_DELEGATORS {
+            let owner = Address::generate(&env);
+            fund(&env, &client, &asset, &owner, 1);
+            client.delegate_stake(&owner, &agent, &1);
+            first.get_or_insert(owner);
+        }
+        let extra = Address::generate(&env);
+        fund(&env, &client, &asset, &extra, 1);
+        assert_eq!(
+            client.try_delegate_stake(&extra, &agent, &1),
+            Err(Ok(Error::DelegatorLimitReached))
+        );
+        let first = first.unwrap();
+        client.undelegate_stake(&first, &agent, &1);
+        env.ledger().set_timestamp(DELEGATION_UNBONDING_SECS);
+        assert_eq!(client.claim_undelegated(&first, &agent), 1);
+        client.delegate_stake(&extra, &agent, &1);
+        assert_eq!(client.get_delegations(&agent).len(), MAX_DELEGATORS);
+mod rewards {
+    use crate::{CapabilityStakingContract, CapabilityStakingContractClient};
+    use soroban_sdk::{
+        contract, contractimpl, symbol_short,
+        testutils::{Address as _, Events as _},
+        token, Address, Env, IntoVal, Map, Symbol,
+    };
+
+    #[contract]
+    struct RewardSource;
+
+    #[contractimpl]
+    impl RewardSource {
+        pub fn get_admin(env: Env) -> Option<Address> {
+            env.storage().instance().get(&symbol_short!("admin"))
+        }
+
+        pub fn get_agent_owner(env: Env, agent_id: Symbol) -> Option<Address> {
+            let entry: Option<(Address, u32)> = env.storage().instance().get(&agent_id);
+            entry.map(|(wallet, _)| wallet)
+        }
+
+        pub fn get_uptime_factor(env: Env, agent_id: Symbol) -> u32 {
+            let entry: (Address, u32) = env.storage().instance().get(&agent_id).unwrap();
+            entry.1
+        }
+    }
+
+    #[test]
+    fn distributes_to_five_agents_and_claims_once() {
+        let env = Env::default();
+        env.cost_estimate().budget().reset_unlimited();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let token_id = env
+            .register_stellar_asset_contract_v2(admin.clone())
+            .address();
+        let mint = token::StellarAssetClient::new(&env, &token_id);
+        let token = token::Client::new(&env, &token_id);
+        let staking_id = env.register(CapabilityStakingContract, ());
+        let staking = CapabilityStakingContractClient::new(&env, &staking_id);
+        let source = env.register(RewardSource, ());
+        env.as_contract(&source, || {
+            env.storage()
+                .instance()
+                .set(&symbol_short!("admin"), &admin)
+        });
+        staking.initialize(&admin, &treasury, &token_id);
+        staking.configure_rewards(&source, &source);
+
+        let capability = symbol_short!("compute");
+        staking.set_min_stake(&capability, &1);
+        let mut expected = Map::<Address, i128>::new(&env);
+        for (name, amount, factor, share) in [
+            ("a", 500_i128, 10_000_u32, 500_i128),
+            ("b", 200, 5_000, 100),
+            ("c", 150, 9_500, 142),
+            ("d", 100, 10_000, 100),
+            ("e", 50, 0, 0),
+        ] {
+            let agent = Symbol::new(&env, name);
+            let owner = Address::generate(&env);
+            mint.mint(&owner, &amount);
+            env.as_contract(&source, || {
+                env.storage()
+                    .instance()
+                    .set(&agent, &(owner.clone(), factor))
+            });
+            staking.stake_bond(&owner, &agent, &capability, &amount);
+            expected.set(owner, share);
+        }
+        mint.mint(&admin, &1_000);
+        env.set_auths(&[]);
+        assert!(staking.try_distribute_rewards(&1_000).is_err());
+        env.mock_all_auths();
+        staking.distribute_rewards(&1_000);
+        assert!(env.events().all().iter().any(|(contract, topics, data)| {
+            contract == staking_id
+                && topics
+                    == soroban_sdk::vec![
+                        &env,
+                        Symbol::new(&env, "RewardsDistributed").into_val(&env)
+                    ]
+                && <_ as soroban_sdk::TryFromVal<Env, _>>::try_from_val(&env, &data)
+                    == Ok((842_i128, 4_u32))
+        }));
+        for (owner, share) in expected.iter() {
+            assert_eq!(staking.get_claimable_rewards(&owner), share);
+            assert_eq!(staking.claim_rewards(&owner), share);
+            assert_eq!(token.balance(&owner), share);
+            assert_eq!(staking.claim_rewards(&owner), 0);
+        }
+        assert_eq!(token.balance(&staking_id), 1_158);
     }
 }

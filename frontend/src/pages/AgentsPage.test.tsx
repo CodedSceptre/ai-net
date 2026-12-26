@@ -1,3 +1,4 @@
+import { assertPageAccessibility } from '../utils/assertPageAccessibility'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -134,7 +135,27 @@ describe('AgentsPage - URL persistence', () => {
     fireEvent.click(screen.getByRole('button', { name: 'research', pressed: false }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('location-search').textContent).toContain('caps=research')
+      expect(screen.getByTestId('location-search').textContent).toContain('capabilities=research')
+    })
+  })
+
+  it('supports multi-select capability tags and Clear filters', async () => {
+    renderPage()
+    await screen.findByTestId('agent-row-agent-research-001')
+
+    fireEvent.click(screen.getByTestId('capability-tag-research'))
+    fireEvent.click(screen.getByTestId('capability-tag-risk'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search').textContent).toContain(
+        'capabilities=research%2Crisk'
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('clear-capability-filters-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search').textContent).toBe('')
     })
   })
 
@@ -217,4 +238,11 @@ describe('AgentsPage - auto-refresh', () => {
     expect(screen.queryByTestId('agent-skeleton-row')).not.toBeInTheDocument()
     expect(getAgents).toHaveBeenCalledTimes(2)
   })
+})
+
+
+it('AgentsPage has no critical or serious axe violations', async () => {
+  const { container } = renderPage()
+  await screen.findByTestId('agent-row-agent-research-001')
+  await assertPageAccessibility(container)
 })
