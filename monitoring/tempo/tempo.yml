@@ -1,0 +1,45 @@
+# Local single-binary Tempo configuration for ai-net.
+#
+# Docker Compose mounts this file at /etc/tempo/tempo.yml. The backend pushes
+# OTLP traces over HTTP (4318) / gRPC (4317); Tempo's query API is exposed on
+# 3200 and is consumed by the Grafana "Tempo" datasource
+# (monitoring/grafana/provisioning/datasources/tempo.yml).
+
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 4317
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  max_transfer_retries: 0
+  trace_idle_period: 10s
+  lifecycler:
+    ring:
+      kvstore:
+        store: in-memory
+
+compactor:
+  compaction:
+    block_retention: 168h # one week of local traces
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/traces
+
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+      cluster: ai-net-local

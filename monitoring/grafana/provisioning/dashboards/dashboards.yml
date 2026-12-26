@@ -1,0 +1,19 @@
+# Grafana dashboard provisioning — file provider.
+#
+# Mounted at /etc/grafana/provisioning/dashboards/dashboards.yml. The provider
+# loads every JSON dashboard from /var/lib/grafana/dashboards, which
+# docker-compose.yml binds to monitoring/grafana/dashboards.
+
+apiVersion: 1
+
+providers:
+  - name: ai-net
+    orgId: 1
+    folder: ai-net
+    folderUid: ai-net
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

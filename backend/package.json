@@ -24,6 +24,11 @@
   "license": "MIT",
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1154.0",
+    "@aws-sdk/client-secrets-manager": "^3.1194.0",
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.85.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "@stellar/stellar-base": "^15.0.0",
     "@stellar/stellar-sdk": "17.3.0",
     "better-sqlite3": "^13.0.3",
