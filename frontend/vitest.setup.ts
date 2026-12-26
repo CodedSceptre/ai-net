@@ -1,8 +1,20 @@
 import '@testing-library/jest-dom/vitest';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import { configureAxe } from 'vitest-axe';
+import * as axeMatchers from 'vitest-axe/matchers';
 
 import { i18nBaseOptions } from './src/i18n/options';
+
+// ── axe-core: extend Vitest expect with accessibility matchers ────────────────
+expect.extend(axeMatchers);
+
+// Configure axe for page-level audits (see utils/assertPageAccessibility.ts).
+export const axe = configureAxe({
+  rules: {
+    // Enforce WCAG 2.1 AA for all new component tests
+  },
+});
 
 class ResizeObserverMock {
   observe() {}

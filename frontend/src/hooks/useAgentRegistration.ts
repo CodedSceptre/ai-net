@@ -1,140 +1,107 @@
-/**
- * useAgentRegistration
- *
- * Handles on-chain agent registration submission and status polling.
- * Submits the registration payload to the backend, then polls until
- * the transaction is confirmed or fails.
- */
-import { useState, useCallback, useRef } from 'react';
-import { apiClient } from '../services/api';
+import { useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
+import type { AgentPreference } from '../types/api';
 
-export type RegistrationStatus =
-  | 'idle'
-  | 'submitting'
-  | 'polling'
-  | 'confirmed'
-  | 'failed';
-
-export interface AgentRegistrationPayload {
-  name: string;
-  description: string;
-  version: string;
-  capabilities: string[];
-  endpoint: string;
-  tags: string[];
+export interface AgentRegistrationFormData {
+  capabilities: AgentPreference[];
   pricePerTask: number;
-  currency: string;
-  paymentModel: string;
-  walletAddress: string;
+  minimumDeposit: number;
+  stellarPublicKey: string;
 }
 
-export interface RegistrationResult {
-  txHash: string;
-  agentId: string;
-  status: 'confirmed' | 'failed';
-  message?: string;
-}
+export type RegistrationStep = 1 | 2 | 3 | 4;
 
-export interface UseAgentRegistrationResult {
-  status: RegistrationStatus;
-  txHash: string | null;
+export interface UseAgentRegistrationReturn {
+  currentStep: RegistrationStep;
+  formData: AgentRegistrationFormData;
+  setCapabilities: (caps: AgentPreference[]) => void;
+  setPricePerTask: (price: number) => void;
+  setMinimumDeposit: (deposit: number) => void;
+  setStellarPublicKey: (key: string) => void;
+  goBack: () => void;
+  goNext: () => void;
+  submit: () => Promise<void>;
+  isSubmitting: boolean;
   error: string | null;
-  estimatedGas: number;
-  submit: (payload: AgentRegistrationPayload) => Promise<void>;
-  reset: () => void;
 }
 
-/** Rough XLM gas estimate for a contract invocation on Stellar. */
-const ESTIMATED_GAS_XLM = 0.00001;
-
-const POLL_INTERVAL_MS = 2000;
-const MAX_POLL_ATTEMPTS = 15;
-
-export function useAgentRegistration(): UseAgentRegistrationResult {
-  const [status, setStatus] = useState<RegistrationStatus>('idle');
-  const [txHash, setTxHash] = useState<string | null>(null);
+export function useAgentRegistration(): UseAgentRegistrationReturn {
+  const navigate = useNavigate();
+  const [currentStep, setCurrentStep] = useState<RegistrationStep>(1);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pollAttemptsRef = useRef(0);
+  const [formData, setFormData] = useState<AgentRegistrationFormData>({
+    capabilities: [],
+    pricePerTask: 0.1,
+    minimumDeposit: 0,
+    stellarPublicKey: '',
+  });
 
-  const stopPolling = useCallback(() => {
-    if (pollTimerRef.current) {
-      clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
+  const setCapabilities = useCallback((caps: AgentPreference[]) => {
+    setFormData(prev => ({ ...prev, capabilities: caps }));
   }, []);
 
-  const pollStatus = useCallback(
-    (hash: string) => {
-      pollAttemptsRef.current += 1;
-      if (pollAttemptsRef.current > MAX_POLL_ATTEMPTS) {
-        stopPolling();
-        setStatus('failed');
-        setError('Registration confirmation timed out. Check your wallet for the transaction.');
-        return;
-      }
+  const setPricePerTask = useCallback((price: number) => {
+    setFormData(prev => ({ ...prev, pricePerTask: price }));
+  }, []);
 
-      pollTimerRef.current = setTimeout(async () => {
-        try {
-          const result = await apiClient.get<RegistrationResult>(
-            `/api/agents/registration/${hash}/status`,
-          );
-          if (result.status === 'confirmed') {
-            stopPolling();
-            setStatus('confirmed');
-          } else if (result.status === 'failed') {
-            stopPolling();
-            setStatus('failed');
-            setError(result.message ?? 'Registration failed on-chain.');
-          } else {
-            pollStatus(hash);
-          }
-        } catch {
-          pollStatus(hash);
-        }
-      }, POLL_INTERVAL_MS);
-    },
-    [stopPolling],
-  );
+  const setMinimumDeposit = useCallback((deposit: number) => {
+    setFormData(prev => ({ ...prev, minimumDeposit: deposit }));
+  }, []);
 
-  const submit = useCallback(
-    async (payload: AgentRegistrationPayload) => {
-      setStatus('submitting');
-      setError(null);
-      setTxHash(null);
-      pollAttemptsRef.current = 0;
+  const setStellarPublicKey = useCallback((key: string) => {
+    setFormData(prev => ({ ...prev, stellarPublicKey: key }));
+  }, []);
 
-      try {
-        const response = await apiClient.post<{ txHash: string }>(
-          '/api/agents/register',
-          payload,
-        );
-        const hash = response.txHash;
-        setTxHash(hash);
-        setStatus('polling');
-        pollStatus(hash);
-      } catch (err) {
-        setStatus('failed');
-        setError(err instanceof Error ? err.message : 'Registration request failed.');
-      }
-    },
-    [pollStatus],
-  );
+  const goBack = useCallback(() => {
+    setCurrentStep(prev => (prev > 1 ? ((prev - 1) as RegistrationStep) : prev));
+  }, []);
 
-  const reset = useCallback(() => {
-    stopPolling();
-    setStatus('idle');
-    setTxHash(null);
+  const goNext = useCallback(() => {
+    setCurrentStep(prev => (prev < 4 ? ((prev + 1) as RegistrationStep) : prev));
+  }, []);
+
+  const submit = useCallback(async () => {
+    setIsSubmitting(true);
     setError(null);
-    pollAttemptsRef.current = 0;
-  }, [stopPolling]);
+    try {
+      const BASE_URL = import.meta.env.VITE_API_BASE_URL || '';
+      const pubKey = localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (pubKey) headers['Authorization'] = `Bearer ${pubKey}`;
+
+      const res = await fetch(`${BASE_URL}/api/agents/register`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(formData),
+      });
+
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.message || `Registration failed (${res.status})`);
+      }
+
+      const data = await res.json();
+      navigate(`/agents/${data.agentId}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Registration failed';
+      setError(message);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [formData, navigate]);
 
   return {
-    status,
-    txHash,
-    error,
-    estimatedGas: ESTIMATED_GAS_XLM,
+    currentStep,
+    formData,
+    setCapabilities,
+    setPricePerTask,
+    setMinimumDeposit,
+    setStellarPublicKey,
+    goBack,
+    goNext,
     submit,
-    reset,
+    isSubmitting,
+    error,
   };
 }

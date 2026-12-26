@@ -2,11 +2,15 @@ export type NotificationType =
   | 'task_completed'
   | 'task_failed'
   | 'payment_received'
+  | 'payment_failed'
+  | 'payment_locked'
   | 'agent_registered'
   | 'task'
   | 'payment'
   | 'agent'
   | 'system';
+
+export type NotificationCategory = 'all' | 'tasks' | 'payments' | 'agents';
 
 export interface AppNotification {
   id: string;
@@ -18,6 +22,7 @@ export interface AppNotification {
   read: boolean;
   link?: string;
   metadata?: Record<string, unknown>;
+  critical?: boolean;
 }
 
 export type NewNotificationInput = {
@@ -30,6 +35,7 @@ export type NewNotificationInput = {
   read?: boolean;
   link?: string;
   metadata?: Record<string, unknown>;
+  critical?: boolean;
 };
 
 export interface NotificationContextValue {

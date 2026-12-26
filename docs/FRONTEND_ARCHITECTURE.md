@@ -136,3 +136,128 @@ npm run build
 
 Lint catches naming violations (unused imports, type issues). Build verifies
 the full bundle compiles without errors.
+
+---
+
+## Error Handling
+
+The frontend isolates failures instead of blank-screening the whole app, and it
+reports every uncaught error to Sentry.
+
+### Reporting pipeline (`src/services/sentry.ts`)
+
+- `initSentry()` runs once in `src/main.tsx` before the first render. It reads
+  `VITE_SENTRY_DSN` and, when configured, initialises `@sentry/react` with
+  `VITE_SENTRY_TRACES_SAMPLE_RATE` (default `0.1`). Without a DSN — or when the
+  optional SDK package is absent — it installs a no-op adapter so the app keeps
+  working in local and offline environments.
+- `captureException(error, { componentStack?, label?, extra? })` is the single
+  funnel used by boundaries and global handlers; it returns the Sentry event ID
+  (or a local fallback) for display in the fallback UI.
+- `installGlobalErrorHandlers()` also runs from `main.tsx`: it forwards
+  `window.onerror` (`error` event with filename/lineno/colno extras) and
+  `unhandledrejection` events through the same funnel, and is idempotent so
+  StrictMode double-invocation is safe.
+
+### Boundary hierarchy
+
+1. **Root boundary**: `App` wraps the router outlet subtree in
+   `<ErrorBoundary label="App root">`, so provider/router crashes still render a
+   friendly fallback instead of a blank document.
+2. **Route boundaries**: every routed page element is wrapped in
+   `<RouteErrorBoundary label="…">`, so a crash on `/payments` leaves the
+   navigation shell and every other route usable.
+3. **Feature boundaries**: reusable widgets may additionally use
+   `FeatureErrorBoundary` for finer-grained isolation.
+
+### Fallback contract (`src/components/common/ErrorBoundary.tsx`)
+
+- Human-readable "Something went wrong" heading and body copy inside a
+  `role="alert"` region.
+- The Sentry event ID (or a local fallback) is rendered for support handoff.
+- Recovery actions: **Reload page** (calls `window.location.reload()`), **Try
+  again** (resets boundary state so the subtree re-renders), and a **Return to
+  Dashboard** link.
+- `componentDidCatch` reports the error with its component stack and the
+  boundary label; a `fallback` prop replaces the default UI for widget-level
+  boundaries.
+
+### Environment variables
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `VITE_SENTRY_DSN` | Sentry project DSN; empty disables reporting | empty |
+| `VITE_SENTRY_TRACES_SAMPLE_RATE` | Performance trace sampling fraction | `0.1` |
+
+Both are documented in the repository `.env.example`.
+
+---
+
+## Design Token System
+
+All visual constants are defined as CSS custom properties in
+`frontend/src/styles/tokens.css` and mirrored as TypeScript constants in
+`frontend/src/styles/tokens.ts`. **Never hard-code colors, spacing, radii,
+font sizes, or shadows** — always use a token.
+
+### Token categories
+
+| Category | CSS prefix | TS export prefix | Example |
+|----------|-----------|-----------------|---------|
+| Color — primary/secondary | `--accent`, `--surface-*` | `COLOR_*` | `var(--accent)` / `COLOR_PRIMARY` |
+| Color — text | `--text-*` | `COLOR_TEXT_*` | `var(--text-primary)` |
+| Color — border | `--border-*` | `COLOR_BORDER` | `var(--border-primary)` |
+| Color — status | `--status-success/warning/danger/info` | `COLOR_STATUS_*` | `var(--status-success)` |
+| Typography — font family | `--font-sans`, `--font-mono` | `FONT_SANS`, `FONT_MONO` | `var(--font-sans)` |
+| Typography — font size | `--text-xs` … `--text-4xl` | `TEXT_XS` … `TEXT_4XL` | `var(--text-sm)` |
+| Typography — font weight | `--font-weight-normal` … `--font-weight-bold` | `FONT_WEIGHT.*` | `FONT_WEIGHT.semibold` |
+| Typography — line height | `--leading-tight` … `--leading-loose` | `LEADING_*` | `var(--leading-normal)` |
+| Spacing (4 px grid) | `--space-1` … `--space-24` | `SPACE_1` … `SPACE_24` | `var(--space-4)` (= 16 px) |
+| Border radius | `--radius-sm` … `--radius-full` | `RADIUS_*` | `var(--radius-md)` |
+| Shadow | `--shadow-sm` … `--shadow-xl` | `SHADOW_*` | `var(--shadow-md)` |
+| Breakpoints | `--breakpoint-sm` … `--breakpoint-2xl` | `BREAKPOINTS.*` | `BREAKPOINTS.lg` (= 1024) |
+
+### Using tokens in CSS
+
+```css
+/* ✅ correct */
+.card {
+  background: var(--surface-raised);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-primary);
+}
+
+/* ❌ never hard-code */
+.card {
+  background: #1a1f2e;
+  padding: 16px;
+  border-radius: 8px;
+}
+```
+
+### Using tokens in TypeScript / JS
+
+```ts
+import { COLOR_STATUS_SUCCESS, SHADOW_MD, BREAKPOINTS, TEXT_SIZE_PX } from '../styles/tokens';
+
+// recharts, canvas, jsPDF — places where CSS vars don't work
+<Line stroke={COLOR_STATUS_SUCCESS} />
+
+// media queries in JS
+const isDesktop = window.matchMedia(`(min-width: ${BREAKPOINTS.lg}px)`).matches;
+
+// raw pixel sizes for PDF generation
+doc.setFontSize(TEXT_SIZE_PX.sm);  // 14
+```
+
+### Dark / light mode
+
+Tokens are defined on `:root, .theme-dark, [data-theme="dark"]` for the dark
+default. Light overrides live in `.theme-light, [data-theme="light"]`.
+The `ThemeContext` applies the appropriate class to `<html>`.
+
+Both the class-based (`.theme-*`) and attribute-based (`[data-theme="*"]`)
+selectors are supported so third-party tools that set `data-theme` work
+automatically.

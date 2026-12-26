@@ -154,9 +154,13 @@ describe('URL query-string serialization', () => {
       capabilities: ['research', 'coding'],
       priceMin: 0.2,
       priceMax: 1.5,
+      repMin: null,
+      repMax: null,
+      availableOnly: false,
       status: 'active',
       sortKey: 'reputation',
       sortDir: 'desc',
+      searchQuery: '',
     }
     const params = new URLSearchParams(filtersToSearchParams(filters))
     expect(filtersFromSearchParams(params)).toEqual(filters)

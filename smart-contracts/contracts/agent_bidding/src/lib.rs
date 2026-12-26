@@ -90,8 +90,11 @@ mod types;
 pub use errors::Error;
 pub use types::{
     Auction, AuctionAbortedEvent, AuctionConfig, AuctionCreatedEvent, AuctionPhase,
-    BidRevealedEvent, BidSubmittedEvent, BidsRevealedEvent, ContractAwardedEvent, DataKey, Escrow,
-    SealedBid, COMMITMENT_DOMAIN, DEFAULT_BIDDING_DURATION_SECS, DEFAULT_REVEAL_DURATION_SECS,
+    Bid, BidExpiredEvent,
+    BidRejectedBelowReserveEvent, BidRejectedOverBudgetEvent, BidRevealedEvent, BidSubmittedEvent,
+    BidsRevealedEvent, BondRefundClaimedEvent, ContractAwardedEvent, DataKey, Escrow, RefundClaimedEvent,
+    SealedBid, BID_MAX_EXPIRY_SECS, BID_MIN_EXPIRY_SECS, CLAIM_WINDOW_SECS, COMMITMENT_DOMAIN,
+    DEFAULT_BIDDING_DURATION_SECS, DEFAULT_REVEAL_DURATION_SECS,
     MAX_BIDDERS, MAX_BID_PRICE, MAX_PHASE_DURATION_SECS, MAX_REPUTATION, MAX_TERMS_LEN,
     MIN_PHASE_DURATION_SECS, PRICE_WEIGHT, REPUTATION_WEIGHT, SCORE_SCALE,
 };
@@ -128,6 +131,16 @@ fn extend_ttl_batch(env: &Env, keys: &Vec<DataKey>) {
     for key in keys.iter() {
         extend_ttl_for_key(env, &key);
     }
+}
+
+fn require_admin(env: &Env) -> Result<Address, Error> {
+    let admin: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(Error::Unauthorized)?;
+    admin.require_auth();
+    Ok(admin)
 }
 
 /// Load an auction or fail with [`Error::NotFound`].
@@ -514,8 +527,32 @@ impl AgentBiddingContract {
             return Err(Error::InvalidCommitment);
         }
 
-        if price_stroops < auction.config.reserve_price || price_stroops > auction.config.max_price
-        {
+        if price_stroops > auction.config.max_price {
+            env.events().publish(
+                (symbol_short!("bidding"), Symbol::new(&env, "bid_rejected_over_budget")),
+                BidRejectedOverBudgetEvent {
+                    version: 1,
+                    task_id,
+                    bidder,
+                    bid_amount: price_stroops,
+                    max_budget: auction.config.max_price,
+                    ledger: env.ledger().sequence(),
+                },
+            );
+            return Err(Error::InvalidPrice);
+        }
+        if price_stroops < auction.config.reserve_price {
+            env.events().publish(
+                (symbol_short!("bidding"), Symbol::new(&env, "bid_rejected_below_reserve")),
+                BidRejectedBelowReserveEvent {
+                    version: 1,
+                    task_id,
+                    bidder,
+                    bid_amount: price_stroops,
+                    reserve_price: auction.config.reserve_price,
+                    ledger: env.ledger().sequence(),
+                },
+            );
             return Err(Error::InvalidPrice);
         }
 
@@ -1003,6 +1040,169 @@ impl AgentBiddingContract {
         );
 
         Ok(())
+    }
+
+    // ── Direct-bid (open) model ───────────────────────────────────────────────
+
+    /// Place an open (non-sealed) bid on a task.
+    ///
+    /// Unlike the commit-reveal auction flow, this bid is immediately visible
+    /// on-chain. The caller supplies `expires_at`, which must fall in the
+    /// window `[now + 1 h, now + 72 h]`. Bids outside that range are rejected
+    /// with [`Error::InvalidExpiry`].
+    ///
+    /// A single bidder may place at most one active bid per task. Attempting
+    /// a second bid returns [`Error::BidAlreadyExists`].
+    ///
+    /// `bidder` must authorise the call.
+    pub fn place_bid(
+        env: Env,
+        task_id: Symbol,
+        bidder: Address,
+        amount: i128,
+        expires_at: u64,
+        reputation: u32,
+    ) -> Result<(), Error> {
+        bidder.require_auth();
+
+        let now = env.ledger().timestamp();
+
+        // Validate expiry window: [now + 1 h, now + 72 h].
+        let min_expiry = now.saturating_add(BID_MIN_EXPIRY_SECS);
+        let max_expiry = now.saturating_add(BID_MAX_EXPIRY_SECS);
+        if expires_at < min_expiry || expires_at > max_expiry {
+            return Err(Error::InvalidExpiry);
+        }
+
+        if reputation > MAX_REPUTATION {
+            return Err(Error::InvalidReputation);
+        }
+        if amount <= 0 {
+            return Err(Error::InvalidPrice);
+        }
+
+        let bid_key = DataKey::DirectBid(task_id.clone(), bidder.clone());
+        if env.storage().persistent().has(&bid_key) {
+            return Err(Error::BidAlreadyExists);
+        }
+
+        let bid = Bid {
+            bidder: bidder.clone(),
+            amount,
+            expires_at,
+            reputation,
+            cancelled: false,
+        };
+        env.storage().persistent().set(&bid_key, &bid);
+        extend_ttl_for_key(&env, &bid_key);
+
+        // Append to index.
+        let idx_key = DataKey::DirectBidders(task_id.clone());
+        let mut bidders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&idx_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        bidders.push_back(bidder.clone());
+        env.storage().persistent().set(&idx_key, &bidders);
+        extend_ttl_for_key(&env, &idx_key);
+
+        env.events().publish(
+            (symbol_short!("bidding"), symbol_short!("placed")),
+            BidSubmittedEvent {
+                task_id,
+                bidder,
+                bond: amount,
+                reputation,
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Return all non-expired, non-cancelled direct bids for a task.
+    ///
+    /// Bids whose `expires_at` is in the past are silently excluded from the
+    /// result, so callers always see a live set without having to filter
+    /// themselves.
+    pub fn get_bids_for_task(env: Env, task_id: Symbol) -> Vec<Bid> {
+        let now = env.ledger().timestamp();
+
+        let idx_key = DataKey::DirectBidders(task_id.clone());
+        let bidders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&idx_key)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let mut active: Vec<Bid> = Vec::new(&env);
+        for bidder in bidders.iter() {
+            let bid_key = DataKey::DirectBid(task_id.clone(), bidder);
+            if let Some(bid) = env.storage().persistent().get::<_, Bid>(&bid_key) {
+                if !bid.cancelled && bid.expires_at > now {
+                    active.push_back(bid);
+                }
+            }
+        }
+        active
+    }
+
+    /// Cancel every expired direct bid for a task, freeing their storage.
+    ///
+    /// Callable permissionlessly — anyone may invoke this to clean up stale
+    /// bids and reclaim rent. Emits [`BidExpiredEvent`] for each bid removed.
+    /// Calling this when no bids have expired is a no-op (idempotent).
+    pub fn cancel_expired_bids(env: Env, task_id: Symbol) -> Result<u32, Error> {
+        let now = env.ledger().timestamp();
+
+        let idx_key = DataKey::DirectBidders(task_id.clone());
+        let bidders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&idx_key)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let mut cancelled_count: u32 = 0;
+        // Rebuild the bidder index keeping only the non-expired entries.
+        let mut surviving: Vec<Address> = Vec::new(&env);
+
+        for bidder in bidders.iter() {
+            let bid_key = DataKey::DirectBid(task_id.clone(), bidder.clone());
+            if let Some(mut bid) = env.storage().persistent().get::<_, Bid>(&bid_key) {
+                if !bid.cancelled && bid.expires_at <= now {
+                    // Mark cancelled and persist before removing from index so
+                    // that any in-flight reader that holds the key still sees a
+                    // consistent `cancelled = true` state.
+                    bid.cancelled = true;
+                    env.storage().persistent().set(&bid_key, &bid);
+                    // Remove the entry from persistent storage to free rent.
+                    env.storage().persistent().remove(&bid_key);
+
+                    env.events().publish(
+                        (symbol_short!("bidding"), symbol_short!("bid_exp")),
+                        BidExpiredEvent {
+                            task_id: task_id.clone(),
+                            bidder: bidder.clone(),
+                            amount: bid.amount,
+                            expires_at: bid.expires_at,
+                        },
+                    );
+
+                    cancelled_count += 1;
+                } else {
+                    // Keep in index.
+                    surviving.push_back(bidder.clone());
+                }
+            }
+        }
+
+        // Update the index to remove expired entries.
+        env.storage().persistent().set(&idx_key, &surviving);
+        if !surviving.is_empty() {
+            extend_ttl_for_key(&env, &idx_key);
+        }
+
+        Ok(cancelled_count)
     }
 
     // ── View Functions ─────────────────────────────────────────────────────
@@ -2770,5 +2970,164 @@ mod test {
             rev,
             "only revealed bidder can win"
         );
+    }
+
+    // ── place_bid / get_bids_for_task / cancel_expired_bids ─────────────────
+
+    #[test]
+    fn place_bid_accepted_within_expiry_window() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_ok");
+        let bidder = Address::generate(&env);
+
+        // expires_at exactly at the minimum boundary (now + 1h).
+        let now = env.ledger().timestamp();
+        let expires_at = now + BID_MIN_EXPIRY_SECS;
+
+        client.place_bid(&task_id, &bidder, &2_000_000, &expires_at, &75);
+
+        // The bid must be visible in get_bids_for_task immediately.
+        let bids = client.get_bids_for_task(&task_id);
+        assert_eq!(bids.len(), 1);
+        let bid = bids.get(0).unwrap();
+        assert_eq!(bid.bidder, bidder);
+        assert_eq!(bid.amount, 2_000_000);
+        assert_eq!(bid.expires_at, expires_at);
+        assert_eq!(bid.reputation, 75);
+        assert!(!bid.cancelled);
+    }
+
+    #[test]
+    fn place_bid_rejected_when_expires_at_too_soon() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_soon");
+        let bidder = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        // One second before the minimum allowed offset.
+        let too_soon = now + BID_MIN_EXPIRY_SECS - 1;
+
+        let err = client.try_place_bid(&task_id, &bidder, &2_000_000, &too_soon, &50);
+        assert_eq!(err.err(), Some(Ok(Error::InvalidExpiry)));
+    }
+
+    #[test]
+    fn place_bid_rejected_when_expires_at_too_far() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_far");
+        let bidder = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        // One second past the 72-hour ceiling.
+        let too_far = now + BID_MAX_EXPIRY_SECS + 1;
+
+        let err = client.try_place_bid(&task_id, &bidder, &2_000_000, &too_far, &50);
+        assert_eq!(err.err(), Some(Ok(Error::InvalidExpiry)));
+    }
+
+    #[test]
+    fn get_bids_for_task_filters_out_expired_bids() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_filter");
+        let bidder_a = Address::generate(&env);
+        let bidder_b = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        // bidder_a expires in 2 h (will outlive the clock jump).
+        let expires_a = now + 2 * BID_MIN_EXPIRY_SECS;
+        // bidder_b expires in exactly 1 h (will be past after the clock jump).
+        let expires_b = now + BID_MIN_EXPIRY_SECS;
+
+        client.place_bid(&task_id, &bidder_a, &3_000_000, &expires_a, &80);
+        client.place_bid(&task_id, &bidder_b, &1_500_000, &expires_b, &60);
+
+        // Both bids are visible now.
+        assert_eq!(client.get_bids_for_task(&task_id).len(), 2);
+
+        // Advance the clock so bidder_b's bid has expired.
+        env.ledger().set_timestamp(now + BID_MIN_EXPIRY_SECS + 1);
+
+        let active = client.get_bids_for_task(&task_id);
+        assert_eq!(active.len(), 1, "expired bid must be filtered out");
+        assert_eq!(active.get(0).unwrap().bidder, bidder_a);
+    }
+
+    #[test]
+    fn cancel_expired_bids_removes_expired_and_emits_events() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_cancel");
+        let bidder_a = Address::generate(&env);
+        let bidder_b = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        let expires_soon = now + BID_MIN_EXPIRY_SECS;       // expires after 1 h
+        let expires_later = now + 2 * BID_MIN_EXPIRY_SECS;  // expires after 2 h
+
+        client.place_bid(&task_id, &bidder_a, &2_000_000, &expires_soon, &70);
+        client.place_bid(&task_id, &bidder_b, &4_000_000, &expires_later, &80);
+
+        // Advance so bidder_a's bid has expired.
+        env.ledger().set_timestamp(now + BID_MIN_EXPIRY_SECS + 1);
+
+        let _ = env.events().all(); // drain prior events
+
+        let cancelled = client.cancel_expired_bids(&task_id);
+        assert_eq!(cancelled, 1, "exactly one bid should have been cancelled");
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1, "one BidExpired event expected");
+
+        // bidder_b's live bid must still be visible.
+        let active = client.get_bids_for_task(&task_id);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active.get(0).unwrap().bidder, bidder_b);
+    }
+
+    #[test]
+    fn cancel_expired_bids_idempotent_when_nothing_expired() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_idem");
+        let bidder = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        let expires_at = now + 2 * BID_MIN_EXPIRY_SECS;
+
+        client.place_bid(&task_id, &bidder, &2_000_000, &expires_at, &50);
+
+        // Clock is well before expiry — nothing to cancel.
+        let _ = env.events().all();
+        let cancelled = client.cancel_expired_bids(&task_id);
+        assert_eq!(cancelled, 0);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 0, "no BidExpired events when nothing expired");
+
+        // The bid must still be there.
+        assert_eq!(client.get_bids_for_task(&task_id).len(), 1);
+    }
+
+    #[test]
+    fn cancel_expired_bids_idempotent_on_already_cancelled_task() {
+        let (env, client, _) = setup();
+        let task_id = Symbol::new(&env, "pb_idem2");
+        let bidder = Address::generate(&env);
+
+        let now = env.ledger().timestamp();
+        let expires_at = now + BID_MIN_EXPIRY_SECS;
+
+        client.place_bid(&task_id, &bidder, &2_000_000, &expires_at, &50);
+
+        // Expire the bid.
+        env.ledger().set_timestamp(now + BID_MIN_EXPIRY_SECS + 1);
+
+        client.cancel_expired_bids(&task_id);
+
+        // Call again — should be a no-op.
+        let _ = env.events().all();
+        let second_pass = client.cancel_expired_bids(&task_id);
+        assert_eq!(second_pass, 0, "second cancel_expired_bids must be a no-op");
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 0);
     }
 }
