@@ -36,8 +36,9 @@ mod types;
 pub use types::{
     CoordinatorSetEvent, DataKey, Error, OracleManagerSetEvent, PenaltyReason, SlaSettlement,
     SlaStatus, SlaViolatedEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
-    TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, DEFAULT_TTL_DAYS,
-    LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS, TASK_LIFECYCLE_EVENT_VERSION,
+    TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskTTLExtended, TaskUpdatedEvent,
+    COMPLETION_TTL_DAYS, DEFAULT_TTL_DAYS, FAILURE_TTL_DAYS, LEDGERS_PER_DAY,
+    MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS, TASK_LIFECYCLE_EVENT_VERSION,
     ContractUpgradedEvent, CoordinatorSetEvent, DataKey, Error, OracleManagerSetEvent,
     ResultVerifiedEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
     TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, DEFAULT_TTL_DAYS,
@@ -47,7 +48,7 @@ pub use types::{
     OracleManagerSetEvent, TaskAssignedEvent, TaskAssignmentRecord, TaskCreatedEvent,
     TaskFinalizedEvent, TaskMetadata, TaskStatus, TaskUpdatedEvent, TaskVerifiedInBatch,
     DEFAULT_TTL_DAYS, LEDGERS_PER_DAY, MAX_COMPRESSED_DAG_BYTES, MAX_TTL_DAYS,
-    TASK_CONFIG_EVENT_VERSION, TASK_LIFECYCLE_EVENT_VERSION,
+    TASK_CONFIG_EVENT_VERSION, TASK_LIFECYCLE_EVENT_VERSION, OutputCommittedEvent,
 };
 
 use types::TaskResult;
@@ -679,6 +680,26 @@ impl TaskStoreContract {
         metadata.status = TaskStatus::Failed;
         env.storage().persistent().set(&key, &metadata);
 
+        // Extend evidence-retention TTL: 30 days from the current ledger.
+        let extension_ledgers = FAILURE_TTL_DAYS.saturating_mul(LEDGERS_PER_DAY);
+        let new_expiry_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(extension_ledgers);
+        env.storage().persistent().extend_ttl(
+            &key,
+            extension_ledgers.saturating_sub(1),
+            extension_ledgers,
+        );
+        env.events().publish(
+            (symbol_short!("task_meta"), symbol_short!("ttl_ext")),
+            TaskTTLExtended {
+                version: TASK_LIFECYCLE_EVENT_VERSION,
+                task_id: task_id.clone(),
+                new_expiry_ledger,
+            },
+        );
+
         env.events().publish(
             (symbol_short!("task_meta"), symbol_short!("finalized")),
             TaskFinalizedEvent {
@@ -1063,6 +1084,33 @@ impl TaskStoreContract {
         // everything else emits `updated` — never both.
         let timestamp = env.ledger().timestamp();
         if is_terminal(new_status) {
+            // Extend the task record TTL so completed/failed tasks don't expire
+            // prematurely: 365 days for completed, 30 days for failed (evidence
+            // retention).
+            let extension_days = if new_status == TaskStatus::Completed {
+                COMPLETION_TTL_DAYS
+            } else {
+                FAILURE_TTL_DAYS
+            };
+            let extension_ledgers = extension_days.saturating_mul(LEDGERS_PER_DAY);
+            let new_expiry_ledger = env
+                .ledger()
+                .sequence()
+                .saturating_add(extension_ledgers);
+            env.storage().persistent().extend_ttl(
+                &key,
+                extension_ledgers.saturating_sub(1),
+                extension_ledgers,
+            );
+            env.events().publish(
+                (symbol_short!("task_meta"), symbol_short!("ttl_ext")),
+                TaskTTLExtended {
+                    version: TASK_LIFECYCLE_EVENT_VERSION,
+                    task_id: task_id.clone(),
+                    new_expiry_ledger,
+                },
+            );
+
             env.events().publish(
                 (symbol_short!("task_meta"), symbol_short!("finalized")),
                 TaskFinalizedEvent {
@@ -1089,6 +1137,64 @@ impl TaskStoreContract {
         }
 
         Ok(())
+    }
+
+    /// Commit the output hash for a task. Only the assigned agent may call this.
+    /// Stores the hash in Persistent storage and emits OutputCommitted.
+    /// Returns Error::OutputAlreadyCommitted if a hash is already stored.
+    pub fn commit_output(
+        env: Env,
+        task_id: BytesN<32>,
+        agent: Address,
+        output_hash: BytesN<32>,
+    ) -> Result<(), Error> {
+        agent.require_auth();
+
+        let metadata = load_metadata(&env, &task_id)?;
+
+        // Only the assigned agent may commit
+        let result: Option<TaskResult> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TaskResult(task_id.clone()));
+        let authorized = match &result {
+            Some(r) => r.assignee == agent,
+            None => metadata.assigned_agents.contains(&agent),
+        };
+        if !authorized {
+            return Err(Error::NotAssignedAgent);
+        }
+
+        let output_key = DataKey::OutputHash(task_id.clone());
+        if env.storage().persistent().has(&output_key) {
+            return Err(Error::OutputAlreadyCommitted);
+        }
+
+        // Persist in Persistent storage, lifetime tied to task expiry
+        let ledgers = ttl_ledgers(365u32).min(env.storage().max_ttl());
+        let storage = env.storage().persistent();
+        storage.set(&output_key, &output_hash);
+        storage.extend_ttl(&output_key, ledgers.saturating_sub(1), ledgers);
+
+        env.events().publish(
+            (symbol_short!("task_meta"), Symbol::new(&env, "output_committed")),
+            OutputCommittedEvent {
+                version: TASK_LIFECYCLE_EVENT_VERSION,
+                task_id,
+                output_hash,
+                agent,
+                committed_at: env.ledger().timestamp(),
+            },
+        );
+
+        Ok(())
+    }
+
+    /// Retrieve the committed output hash for a task, if any.
+    pub fn get_output_hash(env: Env, task_id: BytesN<32>) -> Option<BytesN<32>> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OutputHash(task_id))
     }
 }
 
@@ -1427,14 +1533,27 @@ mod test {
             .client
             .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Completed);
 
-        // No `updated` event alongside it — exactly one lifecycle event
-        // for this transition, and it's `finalized`, not `updated`.
+        // Terminal transitions now emit two events: ttl_ext then finalized.
+        // Verify the finalized event is present and there is no spurious `updated`.
         let events = fixture.env.events().all();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events.get(0).unwrap().1,
-            (symbol_short!("task_meta"), symbol_short!("finalized")).into_val(&fixture.env)
-        );
+        let has_finalized = events.iter().any(|(_, topics, _)| {
+            *topics
+                == (symbol_short!("task_meta"), symbol_short!("finalized"))
+                    .into_val(&fixture.env)
+        });
+        let has_ttl_ext = events.iter().any(|(_, topics, _)| {
+            *topics
+                == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                    .into_val(&fixture.env)
+        });
+        let has_updated = events.iter().any(|(_, topics, _)| {
+            *topics
+                == (symbol_short!("task_meta"), symbol_short!("updated"))
+                    .into_val(&fixture.env)
+        });
+        assert!(has_finalized, "expected finalized event");
+        assert!(has_ttl_ext, "expected ttl_ext event");
+        assert!(!has_updated, "unexpected updated event on terminal transition");
     }
 
     #[test]
@@ -1447,11 +1566,18 @@ mod test {
             .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Failed);
 
         let events = fixture.env.events().all();
-        assert_eq!(events.len(), 1);
-        assert_eq!(
-            events.get(0).unwrap().1,
-            (symbol_short!("task_meta"), symbol_short!("finalized")).into_val(&fixture.env)
-        );
+        let has_finalized = events.iter().any(|(_, topics, _)| {
+            *topics
+                == (symbol_short!("task_meta"), symbol_short!("finalized"))
+                    .into_val(&fixture.env)
+        });
+        let has_ttl_ext = events.iter().any(|(_, topics, _)| {
+            *topics
+                == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                    .into_val(&fixture.env)
+        });
+        assert!(has_finalized, "expected finalized event");
+        assert!(has_ttl_ext, "expected ttl_ext event for failure");
     }
 
     #[test]
@@ -1504,8 +1630,16 @@ mod test {
             .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Failed);
 
         let events = fixture.env.events().all();
-        let (_contract_id, _topics, data) = events.get(0).unwrap();
-        let payload: TaskFinalizedEvent = data.into_val(&fixture.env);
+        // Terminal transitions emit ttl_ext then finalized; find finalized.
+        let finalized = events
+            .iter()
+            .find(|(_, topics, _)| {
+                *topics
+                    == (symbol_short!("task_meta"), symbol_short!("finalized"))
+                        .into_val(&fixture.env)
+            })
+            .expect("finalized event not found");
+        let payload: TaskFinalizedEvent = finalized.2.into_val(&fixture.env);
 
         assert_eq!(payload.version, TASK_LIFECYCLE_EVENT_VERSION);
         assert_eq!(payload.task_id, fixture.task_id);
@@ -1528,6 +1662,74 @@ mod test {
         );
 
         assert_eq!(fixture.env.events().all().len(), 0);
+    }
+
+    // ── TTL extension on terminal transitions ─────────────────────────────────
+
+    #[test]
+    fn test_ttl_extended_on_completion() {
+        let fixture = fixture();
+        store(&fixture, 1);
+
+        // Advance to Running then Completed.
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Running);
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Completed);
+
+        // The last event pair is: ttl_ext, then finalized.
+        // Find the ttl_ext event.
+        let events = fixture.env.events().all();
+        let ttl_event = events
+            .iter()
+            .find(|(_, topics, _)| {
+                *topics
+                    == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                        .into_val(&fixture.env)
+            })
+            .expect("ttl_ext event not found");
+
+        let payload: TaskTTLExtended = ttl_event.2.into_val(&fixture.env);
+        assert_eq!(payload.version, TASK_LIFECYCLE_EVENT_VERSION);
+        assert_eq!(payload.task_id, fixture.task_id);
+
+        // new_expiry_ledger should be current_ledger + 365 * LEDGERS_PER_DAY.
+        let expected_ledger = fixture.env.ledger().sequence()
+            + COMPLETION_TTL_DAYS * LEDGERS_PER_DAY;
+        assert_eq!(payload.new_expiry_ledger, expected_ledger);
+    }
+
+    #[test]
+    fn test_ttl_extended_on_failure() {
+        let fixture = fixture();
+        store(&fixture, 1);
+
+        // Directly transition Pending -> Failed.
+        fixture
+            .client
+            .update_task_status(&fixture.task_id, &fixture.agent, &TaskStatus::Failed);
+
+        // Find the ttl_ext event.
+        let events = fixture.env.events().all();
+        let ttl_event = events
+            .iter()
+            .find(|(_, topics, _)| {
+                *topics
+                    == (symbol_short!("task_meta"), symbol_short!("ttl_ext"))
+                        .into_val(&fixture.env)
+            })
+            .expect("ttl_ext event not found");
+
+        let payload: TaskTTLExtended = ttl_event.2.into_val(&fixture.env);
+        assert_eq!(payload.version, TASK_LIFECYCLE_EVENT_VERSION);
+        assert_eq!(payload.task_id, fixture.task_id);
+
+        // new_expiry_ledger should be current_ledger + 30 * LEDGERS_PER_DAY.
+        let expected_ledger = fixture.env.ledger().sequence()
+            + FAILURE_TTL_DAYS * LEDGERS_PER_DAY;
+        assert_eq!(payload.new_expiry_ledger, expected_ledger);
     }
 
     // ── Admin / set_oracle_manager ────────────────────────────────────────────
@@ -1970,5 +2172,50 @@ mod batch_tests {
             client.try_verify_task_in_batch(&batch, &task, &result, &valid),
             Err(Ok(Error::AlreadyVerified))
         );
+    }
+
+    #[test]
+    fn commit_output_stores_hash_and_emits_event() {
+        let f = fixture();
+        let admin = Address::generate(&f.env);
+        f.client.initialize(&admin);
+        store(&f, 1);
+
+        let output_hash = BytesN::from_array(&f.env, &[0xabu8; 32]);
+        f.client.commit_output(&f.task_id, &f.agent, &output_hash);
+
+        let stored = f.client.get_output_hash(&f.task_id);
+        assert_eq!(stored, Some(output_hash.clone()));
+
+        // event check: at least one event was emitted
+        assert!(!f.env.events().all().is_empty());
+    }
+
+    #[test]
+    fn double_commit_is_rejected() {
+        let f = fixture();
+        let admin = Address::generate(&f.env);
+        f.client.initialize(&admin);
+        store(&f, 1);
+
+        let output_hash = BytesN::from_array(&f.env, &[0xabu8; 32]);
+        f.client.commit_output(&f.task_id, &f.agent, &output_hash);
+
+        // Second commit with same hash should fail
+        let result = f.client.try_commit_output(&f.task_id, &f.agent, &output_hash);
+        assert_eq!(result, Err(Ok(Error::OutputAlreadyCommitted)));
+    }
+
+    #[test]
+    fn wrong_caller_cannot_commit_output() {
+        let f = fixture();
+        let admin = Address::generate(&f.env);
+        f.client.initialize(&admin);
+        store(&f, 1);
+
+        let wrong_agent = Address::generate(&f.env);
+        let output_hash = BytesN::from_array(&f.env, &[0xabu8; 32]);
+        let result = f.client.try_commit_output(&f.task_id, &wrong_agent, &output_hash);
+        assert_eq!(result, Err(Ok(Error::NotAssignedAgent)));
     }
 }
