@@ -9,7 +9,7 @@ interface SidebarProps {
   collapsed: boolean
   currentPath: string
   onNavigate: (path: string) => void
-  onToggle: () => void
+  onToggle?: () => void
   walletAddress?: string | null
 }
 

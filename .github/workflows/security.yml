@@ -69,8 +69,6 @@ jobs:
         if: matrix.tool == 'Cargo audit'
         working-directory: smart-contracts
         run: |
-          mkdir -p .cargo
-          printf '[advisories]\nseverity_threshold = "critical"\n' > .cargo/audit.toml
           status=0
           cargo audit --json > "$RUNNER_TEMP/scan.json" || status=$?
           echo "SCAN_STATUS=$status" >> "$GITHUB_ENV"
@@ -89,3 +87,27 @@ jobs:
       - name: Enforce scan result
         if: always() && env.SCAN_STATUS != '' && env.SCAN_STATUS != '0'
         run: exit 1
+
+  cargo-deny:
+    name: Cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: smart-contracts
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.18.4
+
+      - name: Check dependency policies
+        run: cargo deny check

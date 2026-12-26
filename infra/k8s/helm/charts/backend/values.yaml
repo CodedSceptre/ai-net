@@ -2,11 +2,15 @@
 # The image.tag field is updated automatically by .github/workflows/update-manifests.yml
 # on every successful CI run on main.
 
+namespace: backend
+
+# Baseline replica count when autoscaling is disabled. When autoscaling.enabled is true,
+# the HorizontalPodAutoscaler manages replica scaling between minReplicas and maxReplicas.
 replicaCount: 2
 
 image:
   repository: ghcr.io/codedSceptre/ai-net/backend
-  tag: latest
+  tag: "latest"
   pullPolicy: IfNotPresent
 
 service:
@@ -26,68 +30,91 @@ ingress:
         - path: /
           pathType: Prefix
 
-# ── Resource requests/limits ────────────────────────────────────────────────
-# Benchmarked on a 2-vCPU runner handling 500 req/s sustained:
-#   - p99 CPU: ~180m; ceiling set to 500m to absorb bursts.
-#   - p99 RSS: ~220 MiB; limit set to 512Mi with 10% headroom.
-# Requests are sized so the scheduler can bin-pack 4 pods per standard 2-vCPU node.
+# Resource requests and limits derived from load benchmarks (tests/load, k6 1000 req/s
+# agent discovery + concurrent coordinator DAG execution):
+#   - Idle RSS (Node.js 20 + Express + SQLite + WebSocket server): ~120Mi, ~25m CPU
+#   - Sustained 100 req/s per pod: ~180Mi RSS, ~150m CPU
+#   - Burst / p99 spike (concurrent Venice AI orchestration + JSON serialization): ~380Mi RSS, ~750m CPU
+# Requests guarantee scheduling headroom and align with backend ResourceQuota (max 10 pods * 200m = 2 CPU,
+# 10 * 256Mi = 2.5Gi <= 4Gi quota); limits prevent noisy-neighbor CPU throttling or OOM cascades
+# (10 * 1000m = 10 CPU, 10 * 512Mi = 5Gi <= 10Gi quota).
 resources:
   requests:
-    cpu: 100m      # Idle + light traffic baseline
-    memory: 256Mi  # JIT warm + resident heap
+    cpu: "200m"
+    memory: "256Mi"
   limits:
-    cpu: 500m      # 2.5× request — absorbs synchronous spikes without throttling
-    memory: 512Mi  # Hard ceiling; OOMKill is preferable to node-level memory pressure
+    cpu: "1000m"
+    memory: "512Mi"
 
 livenessProbe:
   httpGet:
     path: /health
     port: 3000
   initialDelaySeconds: 10
-  periodSeconds: 10
+  periodSeconds: 15
   failureThreshold: 3
+  timeoutSeconds: 5
 
 readinessProbe:
   httpGet:
-    path: /health
+    path: /health/ready
     port: 3000
   initialDelaySeconds: 5
   periodSeconds: 5
   failureThreshold: 3
+  timeoutSeconds: 3
 
 env:
   NODE_ENV: production
   PORT: "3000"
 
-# ── Horizontal Pod Autoscaler ───────────────────────────────────────────────
-# Scales between 2 (HA floor) and 10 replicas.
-# CPU target of 70% gives ~30% headroom before a new pod is needed;
-# a tighter target (e.g. 50%) is safer if Venice AI calls are CPU-bound.
-# Custom queue-depth metric can be wired via KEDA or a Prometheus adapter
-# when the task queue is instrumented — set customMetrics entries below.
+config: {}
+
+# HorizontalPodAutoscaler (autoscaling/v2) configuration.
+# Scales between minReplicas (2 for HA across availability zones) and maxReplicas (10,
+# matching the namespace ResourceQuota ceiling) based on CPU utilization and an optional
+# Prometheus custom metric for coordinator task queue depth.
 autoscaling:
   enabled: true
   minReplicas: 2    # Always run ≥2 for zone-level redundancy
   maxReplicas: 10   # Cap prevents runaway scaling on a traffic storm
   targetCPUUtilizationPercentage: 70
-  # Optional custom metric (requires Prometheus Adapter or KEDA):
-  # customMetrics:
-  #   - type: External
-  #     external:
-  #       metric:
-  #         name: task_queue_depth
-  #         selector:
-  #           matchLabels:
-  #             queue: ai-net-tasks
-  #       target:
-  #         type: AverageValue
-  #         averageValue: "50"
+  # Optional memory utilization target (set to null or omit to disable).
+  targetMemoryUtilizationPercentage: 80
+  # Optional custom metric scaling on pending coordinator task queue depth.
+  # Requires prometheus-adapter exporting `ai_net_task_queue_depth` via custom.metrics.k8s.io.
+  customMetrics:
+    queueDepth:
+      enabled: false
+      metricName: ai_net_task_queue_depth
+      # Target average pending tasks per backend pod before scaling out.
+      targetAverageValue: "20"
+  # Scaling behavior tunes responsiveness vs. flapping during bursty AI task traffic.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      # 5-minute cooldown prevents thrashing between intermittent task batches.
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - type: Percent
+          value: 25
+          periodSeconds: 60
 
-# ── Pod Disruption Budget ───────────────────────────────────────────────────
-# Guarantees at least 1 replica stays up during voluntary disruptions
-# (node drains, cluster upgrades). With minReplicas=2 this means rolling
-# updates proceed one pod at a time.
+# PodDisruptionBudget (policy/v1) protects service availability during voluntary
+# disruptions (node drains, cluster upgrades, spot preemptions).
+# With minReplicas: 2 and minAvailable: 1, at least one backend pod always stays Ready.
 podDisruptionBudget:
-  minAvailable: 1   # Always keep ≥1 pod serving traffic during drain
-
-config: {}
+  enabled: true
+  minAvailable: 1
+  # Set maxUnavailable instead of minAvailable if you prefer percentage-based budgets.
+  # maxUnavailable: 1

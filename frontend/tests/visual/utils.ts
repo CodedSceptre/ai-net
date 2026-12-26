@@ -14,7 +14,7 @@ export const MOCK_TASK_ID = 'visual-task-fixture';
  * not after `page.goto()`.
  */
 export async function setTheme(page: Page, mode: ThemeMode): Promise<void> {
-  await page.addInitScript((value) => {
+  await page.addInitScript((value: string) => {
     window.localStorage.setItem('theme-mode', value);
   }, mode);
 }
@@ -26,7 +26,7 @@ export async function setTheme(page: Page, mode: ThemeMode): Promise<void> {
  * `tests/e2e/wallet.spec.ts`.
  */
 export async function mockWalletConnection(page: Page): Promise<void> {
-  await page.addInitScript((pubkey) => {
+  await page.addInitScript((pubkey: string) => {
     window.localStorage.setItem('wallet_pubkey', pubkey);
     window.localStorage.setItem('walletAddress', pubkey);
     window.localStorage.setItem('wallet_connection_method', 'secret-key');

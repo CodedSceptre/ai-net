@@ -1,0 +1,35 @@
+# Dev overlay values for ai-net frontend
+# Used with: helm upgrade --install ai-net-frontend ./charts/frontend -f values.yaml -f values-dev.yaml
+
+replicaCount: 1
+
+image:
+  repository: ai-net-frontend
+  tag: dev
+  pullPolicy: Never
+
+service:
+  type: NodePort
+  port: 5173
+  nodePort: 30173
+
+ingress:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    cpu: 100m
+    memory: 128Mi
+
+autoscaling:
+  enabled: false
+
+podDisruptionBudget:
+  minAvailable: 0
+
+env:
+  # Point at the backend NodePort on the same kind/minikube host
+  VITE_API_BASE_URL: "http://localhost:30300"

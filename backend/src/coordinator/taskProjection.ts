@@ -84,6 +84,11 @@ interface TaskFailedPayload {
 interface TaskInterruptedPayload {
   reason?: string;
 }
+interface TaskTimedOutPayload {
+  reason?: string;
+  stuckMs?: number;
+  refundTxHashes?: string[];
+}
 
 // ---------------------------------------------------------------------------
 // Initial state
@@ -152,6 +157,15 @@ export function applyEvent(state: TaskState, event: AppendOnlyEvent): TaskState 
     case 'TaskInterrupted': {
       const p = (event.payload ?? {}) as TaskInterruptedPayload;
       return { ...state, status: 'interrupted', completedAt: event.timestamp, interruptReason: p.reason };
+    }
+    case 'TaskTimedOut': {
+      const p = (event.payload ?? {}) as TaskTimedOutPayload;
+      return {
+        ...state,
+        status: 'failed',
+        completedAt: event.timestamp,
+        terminalError: p.reason ?? 'timeout',
+      };
     }
     default:
       return state;
