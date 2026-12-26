@@ -142,6 +142,28 @@ export const SkeletonTable: React.FC<SkeletonTableProps> = ({
   </div>
 );
 
+/**
+ * Skeleton for the payments / transaction-history surface inside WalletPage.
+ * Mirrors the two chart cards (bar + pie) and the transaction table below them.
+ */
+export const SkeletonPayments: React.FC = () => (
+  <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }} data-testid="skeleton-payments" aria-busy="true">
+    {/* Two chart cards side by side */}
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+      <SkeletonCard>
+        <Skeleton width="12rem" height="1rem" style={{ marginBottom: '0.75rem' }} />
+        <Skeleton variant="rectangular" width="100%" height="9rem" />
+      </SkeletonCard>
+      <SkeletonCard>
+        <Skeleton width="10rem" height="1rem" style={{ marginBottom: '0.75rem' }} />
+        <Skeleton variant="circular" width={140} height={140} style={{ margin: '0 auto' }} />
+      </SkeletonCard>
+    </div>
+    {/* Transaction table */}
+    <SkeletonTable rows={6} columns={5} />
+  </div>
+);
+
 export const SkeletonDashboard: React.FC = () => (
   <div className={styles.dashboard} data-testid="skeleton-dashboard" aria-busy="true">
     <div className={styles.dashboardKpis}>
