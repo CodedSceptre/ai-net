@@ -8,19 +8,20 @@ global:
     environment: local
     project: ai-net
 
-# Alert manager configuration (optional — set ALERTMANAGER_URL env var)
-# alerting:
-#   alertmanagers:
-#     - static_configs:
-#         - targets: ['alertmanager:9093']
+# Alert manager configuration
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
 
 # Load alert rules
 rule_files:
   - /etc/prometheus/alert-rules.yml
+  - /etc/prometheus/alertmanager-rules.yml
 
 scrape_configs:
   # Scrape the ai-net backend /metrics endpoint
-  - job_name: 'ai-net-backend'
+  - job_name: "ai-net-backend"
     static_configs:
       - targets: ['backend:3000', 'localhost:3000']
     metrics_path: /metrics
@@ -28,6 +29,6 @@ scrape_configs:
     scrape_timeout: 10s
 
   # Scrape Prometheus itself
-  - job_name: 'prometheus'
+  - job_name: "prometheus"
     static_configs:
-      - targets: ['localhost:9090']
+      - targets: ["localhost:9090"]
