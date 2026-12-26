@@ -1,0 +1,5 @@
+# Acknowledged false positives — review quarterly
+# Format: CVE-YYYY-NNNNN [expiry date if known]
+
+# Example entries (populate as CVEs are triaged):
+# CVE-2023-44487  # HTTP/2 Rapid Reset — mitigated at load balancer level
