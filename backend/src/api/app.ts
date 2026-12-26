@@ -59,6 +59,7 @@ import { ipRateLimitMiddleware } from "./middleware/rateLimiter";
 import { internalRouter } from "./routes/internal";
 import { createCorsMiddleware } from "./middleware/cors";
 import { compressionMiddleware } from "./middleware/compression";
+import { securityHeadersMiddleware } from "./middleware/securityHeaders";
 import { errorHandler } from "./middleware/errorHandler";
 import { readOnlyMiddleware } from "./middleware/readOnly";
 import { requestId } from "./middleware/requestId";
@@ -162,12 +163,14 @@ export function createApp(opts: AppOptions = {}): {
   app.use(requestId);
   app.use(shutdownMiddleware);
   app.use(express.json());
-  app.use((_req, res, next) => {
-    if (config.NODE_ENV === "production") {
-      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains; preload");
-    }
-    next();
-  });
+  app.use(
+    ...securityHeadersMiddleware({
+      // Disable HSTS in development/test to avoid surprising local setups;
+      // in production the reverse proxy (nginx/Caddy) may also set it, but
+      // having it here as well is defence-in-depth.
+      disableHsts: config.NODE_ENV !== "production",
+    }),
+  );
   app.use(createCorsMiddleware());
   app.use(requestLogger);
   app.use(createAuditMiddleware(getAuditDb()));

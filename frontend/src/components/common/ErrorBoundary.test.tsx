@@ -124,6 +124,21 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('All good')).toBeInTheDocument();
   });
 
+  it('renders a "Reload page" button that reloads the document', () => {
+    const reloadSpy = vi
+      .spyOn(window.location, 'reload')
+      .mockImplementation(() => undefined);
+    render(
+      <ErrorBoundary>
+        <Bomb shouldThrow />
+      </ErrorBoundary>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reload page' }));
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    reloadSpy.mockRestore();
+  });
+
   it('renders a custom fallback when the fallback prop is provided', () => {
     render(
       <ErrorBoundary fallback={<p>Custom fallback UI</p>}>

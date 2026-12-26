@@ -1,7 +1,7 @@
 import React from 'react';
 import { assertPageAccessibility } from '../utils/assertPageAccessibility'
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 import { NotificationProvider, NOTIFICATIONS_STORAGE_KEY } from '../context/NotificationContext';
 import NotificationsPage from './NotificationsPage';
@@ -33,6 +33,11 @@ const buildNotifications = (count: number): AppNotification[] =>
     read: index > 1,
   }));
 
+const LocationDisplay = () => {
+  const location = useLocation();
+  return <div data-testid="current-route">{location.pathname}</div>;
+};
+
 const renderPage = (initialNotifications?: AppNotification[]) => {
   if (initialNotifications) {
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(initialNotifications));
@@ -41,9 +46,10 @@ const renderPage = (initialNotifications?: AppNotification[]) => {
   }
 
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/notifications']}>
       <NotificationProvider>
         <NotificationsPage />
+        <LocationDisplay />
       </NotificationProvider>
     </MemoryRouter>
   );
@@ -92,6 +98,90 @@ describe('NotificationsPage', () => {
     expect(screen.getByTestId('notifications-page-empty-state')).toBeInTheDocument();
     expect(screen.getByText('No notifications yet')).toBeInTheDocument();
     expect(screen.queryByTestId('mark-all-read-btn')).not.toBeInTheDocument();
+  });
+
+  test('renders category filter tabs (All, Tasks, Payments, Agents) and filters list', async () => {
+    const categorized: AppNotification[] = [
+      {
+        id: 'cat-task-1',
+        type: 'task_completed',
+        title: 'Market report finished',
+        message: 'Task completed',
+        timestamp: new Date().toISOString(),
+        read: false,
+        link: '/tasks/task-1',
+      },
+      {
+        id: 'cat-payment-1',
+        type: 'payment_received',
+        title: 'Escrow released',
+        message: '5 XLM received',
+        timestamp: new Date().toISOString(),
+        read: false,
+        link: '/wallet',
+      },
+      {
+        id: 'cat-agent-1',
+        type: 'agent_registered',
+        title: 'New agent online',
+        message: 'Research Bot joined',
+        timestamp: new Date().toISOString(),
+        read: true,
+        link: '/agents',
+      },
+    ];
+
+    renderPage(categorized);
+
+    expect(screen.getByTestId('notification-tab-all')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('notification-tab-tasks')).toBeInTheDocument();
+    expect(screen.getByTestId('notification-tab-payments')).toBeInTheDocument();
+    expect(screen.getByTestId('notification-tab-agents')).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^notification-item-/)).toHaveLength(3);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notification-tab-tasks'));
+    });
+    expect(screen.getByTestId('notification-tab-tasks')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByTestId(/^notification-item-/)).toHaveLength(1);
+    expect(screen.getByTestId('notification-item-cat-task-1')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notification-tab-payments'));
+    });
+    expect(screen.getAllByTestId(/^notification-item-/)).toHaveLength(1);
+    expect(screen.getByTestId('notification-item-cat-payment-1')).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notification-tab-agents'));
+    });
+    expect(screen.getAllByTestId(/^notification-item-/)).toHaveLength(1);
+    expect(screen.getByTestId('notification-item-cat-agent-1')).toBeInTheDocument();
+  });
+
+  test('clicking a notification marks it as read and navigates to its resource', async () => {
+    const unreadTask: AppNotification[] = [
+      {
+        id: 'nav-task-1',
+        type: 'task_completed',
+        title: 'Task 42 complete',
+        message: 'Output is ready',
+        timestamp: new Date().toISOString(),
+        read: false,
+        link: '/tasks/task-42',
+      },
+    ];
+
+    renderPage(unreadTask);
+
+    expect(screen.getByTestId('notifications-page-unread-badge')).toHaveTextContent('1 unread');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('notification-item-nav-task-1'));
+    });
+
+    expect(screen.queryByTestId('notifications-page-unread-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('current-route')).toHaveTextContent('/tasks/task-42');
   });
 });
 

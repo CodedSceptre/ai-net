@@ -221,6 +221,16 @@
   color: var(--text-muted);
 }
 
+/* ── Reputation sparkline (issue #950) ────────────────────────────────────── */
+
+.sparklineRow {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 2rem;
+}
+
+
 /* ── Hire CTA ─────────────────────────────────────────────────────────────── */
 
 .hireButton {

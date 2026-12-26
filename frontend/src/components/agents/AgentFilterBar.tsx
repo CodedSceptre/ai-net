@@ -10,6 +10,8 @@ interface AgentFilterBarProps {
   availableCapabilities: string[]
   /** [min, max] price across the dataset, used to bound the slider. */
   priceDomain: [number, number]
+  /** Hide the capability chips when a dedicated tag filter bar is rendered above the grid. */
+  hideCapabilities?: boolean
   onChange: (next: Partial<AgentFilters>) => void
   onReset: () => void
   onRefresh: () => void
@@ -20,6 +22,7 @@ export function AgentFilterBar({
   filters,
   availableCapabilities,
   priceDomain,
+  hideCapabilities = false,
   onChange,
   onReset,
   onRefresh,
@@ -56,36 +59,38 @@ export function AgentFilterBar({
 
   return (
     <div className={`${styles.bar} ${variant === 'sidebar' ? styles.sidebar : styles.sheet}`}>
-      <div className={styles.group}>
-        <span className={styles.groupLabel}>{t('common.capabilities')}</span>
-        <div className={styles.capList} role="group" aria-label={t('a11y.filterByCapability')}>
-          {availableCapabilities.length === 0 ? (
-            <span className={styles.muted}>{t('common.none')}</span>
-          ) : (
-            availableCapabilities.map((cap) => {
-              const selected = filters.capabilities.includes(cap)
-              return (
-                <button
-                  key={cap}
-                  type="button"
-                  className={`${styles.capChip} ${selected ? styles.capChipActive : ''}`}
-                  aria-pressed={selected}
-                  onClick={() => toggleCapability(cap)}
-                  onKeyDown={(e) => {
-                    // Delete or Backspace removes a selected filter chip (#101)
-                    if (selected && (e.key === 'Delete' || e.key === 'Backspace')) {
-                      e.preventDefault()
-                      toggleCapability(cap)
-                    }
-                  }}
-                >
-                  {cap}
-                </button>
-              )
-            })
-          )}
+      {!hideCapabilities && (
+        <div className={styles.group}>
+          <span className={styles.groupLabel}>{t('common.capabilities')}</span>
+          <div className={styles.capList} role="group" aria-label={t('a11y.filterByCapability')}>
+            {availableCapabilities.length === 0 ? (
+              <span className={styles.muted}>{t('common.none')}</span>
+            ) : (
+              availableCapabilities.map((cap) => {
+                const selected = filters.capabilities.includes(cap)
+                return (
+                  <button
+                    key={cap}
+                    type="button"
+                    className={`${styles.capChip} ${selected ? styles.capChipActive : ''}`}
+                    aria-pressed={selected}
+                    onClick={() => toggleCapability(cap)}
+                    onKeyDown={(e) => {
+                      // Delete or Backspace removes a selected filter chip (#101)
+                      if (selected && (e.key === 'Delete' || e.key === 'Backspace')) {
+                        e.preventDefault()
+                        toggleCapability(cap)
+                      }
+                    }}
+                  >
+                    {cap}
+                  </button>
+                )
+              })
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className={styles.group}>
         <span className={styles.groupLabel}>

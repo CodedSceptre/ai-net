@@ -86,8 +86,13 @@ export const handlers = [
   http.get('/api/stats/:section?', () => {
     return HttpResponse.json({
       totalAgents: 12,
+      activeAgents: 10,
       totalTasks: 48,
+      activeTasks: 4,
+      tasksInFlight: 4,
       totalXLMTransacted: 156.75,
+      totalXlmSettled24h: 156.75,
+      avgTaskCompletionTimeSec: 14.2,
       uptimePercent: 99.95,
     })
   }),

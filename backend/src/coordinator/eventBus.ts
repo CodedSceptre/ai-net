@@ -53,6 +53,7 @@ const TYPE_MAP: Record<string, AppEvent['type']> = {
   payment_released: 'PaymentReleased',
   task_completed: 'TaskCompleted',
   task_failed: 'TaskFailed',
+  task_timed_out: 'TaskTimedOut',
 };
 
 function dagEventToAppEvent(event: DAGEvent): AppEvent {
