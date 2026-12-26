@@ -5,6 +5,14 @@ pub const MAX_TTL_DAYS: u32 = 30;
 pub const MAX_COMPRESSED_DAG_BYTES: u32 = 4 * 1024;
 pub const LEDGERS_PER_DAY: u32 = 17_280;
 
+/// TTL extension applied to a task record when it reaches the `Completed`
+/// terminal state (365 days expressed in ledgers).
+pub const COMPLETION_TTL_DAYS: u32 = 365;
+
+/// TTL extension applied to a task record when it reaches the `Failed`
+/// terminal state (30 days expressed in ledgers, for evidence retention).
+pub const FAILURE_TTL_DAYS: u32 = 30;
+
 /// Schema version stamped on every task lifecycle event payload (see
 /// `docs/TASK_STORE_EVENTS.md`). Bump only for a breaking payload
 /// change; additive fields do not require a bump.
@@ -327,4 +335,18 @@ pub struct OutputCommittedEvent {
     pub output_hash: BytesN<32>,
     pub agent: Address,
     pub committed_at: u64,
+}
+
+/// Emitted after a task's persistent storage TTL is extended when it reaches
+/// a terminal state (`Completed` or `Failed`), under topics
+/// `(task_meta, ttl_ext)`.
+///
+/// `new_expiry_ledger` is the ledger sequence number at which the entry will
+/// expire (i.e. `current_ledger + extension_ledgers`).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskTTLExtended {
+    pub version: u32,
+    pub task_id: BytesN<32>,
+    pub new_expiry_ledger: u32,
 }
