@@ -31,7 +31,7 @@
     "cors": "^2.8.5",
     "express": "^4.18.2",
     "helmet": "^9.0.0",
-    "ioredis": "^6.0.0",
+    "ioredis": "^6.2.0",
     "lru-cache": "^10.4.3",
     "nanoid": "^6.0.2",
     "pdfkit": "^0.20.2",
