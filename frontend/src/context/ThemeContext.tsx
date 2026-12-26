@@ -44,8 +44,15 @@ const ThemeContext = createContext<ThemeContextValue>({
 })
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [mode, setModeState] = useState<ThemeMode>(readStoredMode)
-  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(readSystemPrefersDark)
+  const [mode, setMode] = useState<ThemeMode>(() => {
+    try {
+      const stored = localStorage.getItem('theme-mode')
+      if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
+    } catch {
+      // Use the system preference when localStorage is unavailable.
+    }
+    return 'system'
+  })
 
   const effectiveTheme: 'light' | 'dark' =
     mode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : mode
@@ -62,22 +69,26 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Legacy class-based approach (kept for backward compatibility)
     if (effectiveTheme === 'light') {
       root.classList.add('theme-light')
+      root.classList.remove('theme-dark')
+      root.setAttribute('data-theme', 'light')
     } else {
       root.classList.remove('theme-light')
+      root.classList.add('theme-dark')
+      root.setAttribute('data-theme', 'dark')
     }
 
     // Update meta theme-color
     const metaThemeColor = document.querySelector('meta[name="theme-color"]')
     if (metaThemeColor) {
-      metaThemeColor.setAttribute('content', effectiveTheme === 'light' ? '#FFFFFF' : '#0A0E14')
+      const canvasColor = getComputedStyle(root).getPropertyValue('--surface-canvas').trim()
+      if (canvasColor) metaThemeColor.setAttribute('content', canvasColor)
     }
 
     // Persist to both keys so old code reading theme-mode still works
     try {
-      localStorage.setItem(STORAGE_KEY, mode)
-      localStorage.setItem(LEGACY_STORAGE_KEY, mode)
+      localStorage.setItem('theme-mode', mode)
     } catch {
-      // ignore storage errors
+      // Theme selection still applies for this session if persistence is blocked.
     }
   }, [mode, effectiveTheme])
 
@@ -103,15 +114,15 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', handler)
-    } else if (typeof (mql as any).addListener === 'function') {
-      ;(mql as any).addListener(handler)
+    } else {
+      mql.addListener(handler)
     }
 
     return () => {
       if (typeof mql.removeEventListener === 'function') {
         mql.removeEventListener('change', handler)
-      } else if (typeof (mql as any).removeListener === 'function') {
-        ;(mql as any).removeListener(handler)
+      } else {
+        mql.removeListener(handler)
       }
     }
   }, [])

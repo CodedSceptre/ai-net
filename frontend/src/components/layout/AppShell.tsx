@@ -1,13 +1,16 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react'
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { AnimatePresence } from 'framer-motion'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useWallet } from '../../context/WalletContext'
+import { useAgentStatusSocket } from '../../hooks/useAgentStatusSocket'
+import { useKeyboardShortcuts, type ShortcutsMap } from '../../hooks/useKeyboardShortcuts'
+import KeyboardShortcutsModal from '../common/KeyboardShortcutsModal'
 import Sidebar from './Sidebar'
 import TopNav from './TopNav'
 import MobileDrawer from './MobileDrawer'
-import Breadcrumb from './Breadcrumb'
+import Breadcrumb, { BreadcrumbContext } from './Breadcrumb'
 import Footer from '../landing/Footer'
 import './AppShell.css'
 
@@ -57,10 +60,15 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
   const isMobile = useMediaQuery(MOBILE_BREAKPOINT_QUERY)
   const { publicKey } = useWallet()
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarState(publicKey))
+  const [breadcrumbPageLabel, setBreadcrumbPageLabel] = useState<{ pathname: string; label: string } | null>(null)
   const location = useLocation()
   const navigate = useNavigate()
   const drawerRef = useRef<HTMLDivElement>(null)
+
+  // Agent-status real-time updates — connection state fed to TopNav indicator.
+  const { connectionState: wsConnectionState } = useAgentStatusSocket()
 
   // Re-read when the identity changes, so connecting a wallet adopts that
   // wallet's saved preference instead of carrying over the anonymous one.
@@ -118,6 +126,10 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
     setIsDrawerOpen((prev) => !prev)
   }, [])
 
+  const publishBreadcrumbPageLabel = useCallback((pathname: string, label: string) => {
+    setBreadcrumbPageLabel({ pathname, label })
+  }, [])
+
   const handleNavigate = useCallback(
     (path: string) => {
       navigate(path)
@@ -125,6 +137,69 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
     },
     [navigate],
   )
+
+  const appShortcuts = useMemo<ShortcutsMap>(
+    () => ({
+      openHelp: {
+        key: '?',
+        displayKey: '?',
+        context: 'Navigation',
+        description: 'Open keyboard shortcuts',
+        action: () => setShortcutsOpen((open) => !open),
+      },
+      goDashboard: {
+        key: 'd',
+        context: 'Navigation',
+        description: 'Go to Dashboard',
+        action: () => handleNavigate('/dashboard'),
+      },
+      goNotifications: {
+        key: 'n',
+        context: 'Navigation',
+        description: 'Open Notifications',
+        action: () => handleNavigate('/notifications'),
+      },
+      goProfile: {
+        key: 'p',
+        context: 'Navigation',
+        description: 'Open Profile',
+        action: () => handleNavigate('/profile'),
+      },
+      newTask: {
+        key: 't',
+        context: 'Tasks',
+        description: 'Create New Task',
+        action: () => handleNavigate('/tasks/new'),
+      },
+      taskHistory: {
+        key: 'h',
+        context: 'Tasks',
+        description: 'View Task History',
+        action: () => handleNavigate('/tasks/history'),
+      },
+      browseAgents: {
+        key: 'a',
+        context: 'Agents',
+        description: 'Browse Agent Marketplace',
+        action: () => handleNavigate('/agents'),
+      },
+      openWallet: {
+        key: 'w',
+        context: 'Wallet',
+        description: 'Open Wallet Overview',
+        action: () => handleNavigate('/wallet'),
+      },
+      openPayments: {
+        key: 'y',
+        context: 'Wallet',
+        description: 'View Payment History',
+        action: () => handleNavigate('/payments'),
+      },
+    }),
+    [handleNavigate],
+  )
+
+  useKeyboardShortcuts(appShortcuts)
 
   return (
     <div className={`app-shell ${isMobile ? 'is-mobile' : ''}`}>
@@ -138,6 +213,7 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
         sidebarCollapsed={sidebarCollapsed}
         isMobile={isMobile}
         isDrawerOpen={isDrawerOpen}
+        wsConnectionState={wsConnectionState}
       />
 
       {!isMobile && (
@@ -145,6 +221,8 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
           collapsed={sidebarCollapsed}
           currentPath={location.pathname}
           onNavigate={handleNavigate}
+          onToggle={toggleSidebar}
+          walletAddress={publicKey}
         />
       )}
 
@@ -164,12 +242,19 @@ const AppShell: React.FC<AppShellProps> = ({ children }) => {
         className={`main-content ${!isMobile && sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
         tabIndex={-1}
       >
-        <Breadcrumb />
-        <div className="main-content-body">
-          {children}
-        </div>
+        <BreadcrumbContext.Provider value={{ pageLabel: breadcrumbPageLabel, setPageLabel: publishBreadcrumbPageLabel }}>
+          <Breadcrumb />
+          <div className="main-content-body">
+            {children}
+          </div>
+        </BreadcrumbContext.Provider>
         <Footer />
       </main>
+
+      <KeyboardShortcutsModal
+        isOpen={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   )
 }

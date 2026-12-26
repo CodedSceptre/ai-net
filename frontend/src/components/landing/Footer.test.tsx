@@ -53,15 +53,15 @@ describe('Footer Component', () => {
     renderFooter()
     const githubLinks = screen.getAllByRole('link', { name: 'GitHub' })
     expect(githubLinks.length).toBeGreaterThanOrEqual(1)
-    expect(githubLinks.some((l) => l.getAttribute('href') === 'https://github.com/Epta-Node/ai-net')).toBe(true)
+    expect(githubLinks.some((l: HTMLElement) => l.getAttribute('href') === 'https://github.com/Epta-Node/ai-net')).toBe(true)
 
     const twitterLinks = screen.getAllByRole('link', { name: /twitter/i })
     expect(twitterLinks.length).toBeGreaterThanOrEqual(1)
-    expect(twitterLinks.some((l) => l.getAttribute('href') === 'https://x.com/GuildNet_')).toBe(true)
+    expect(twitterLinks.some((l: HTMLElement) => l.getAttribute('href') === 'https://x.com/GuildNet_')).toBe(true)
 
     const discordLinks = screen.getAllByRole('link', { name: /discord/i })
     expect(discordLinks.length).toBeGreaterThanOrEqual(1)
-    expect(discordLinks.some((l) => l.getAttribute('href') === 'https://discord.gg/stellar')).toBe(true)
+    expect(discordLinks.some((l: HTMLElement) => l.getAttribute('href') === 'https://discord.gg/stellar')).toBe(true)
   })
 
   test('renders copyright notice with current year', () => {
