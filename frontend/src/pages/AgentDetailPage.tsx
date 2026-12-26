@@ -53,6 +53,15 @@ const CAPABILITY_COLORS: Record<string, string> = {
   audit: '#f97316',
 }
 
+function highlightCapability(capability: string, query: string): React.ReactNode {
+  if (!query) return capability
+
+  const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return capability.split(new RegExp(`(${escapedQuery})`, 'gi')).map((part, index) =>
+    index % 2 === 1 ? <mark key={index}>{part}</mark> : part,
+  )
+}
+
 function StatusBadge({ status }: { status: string }) {
   const isOnline = status === 'active'
   const cls = isOnline ? styles.statusOnline : styles.statusOffline
@@ -140,6 +149,7 @@ const AgentDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>()
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [capabilityQuery, setCapabilityQuery] = useState('')
   const { agent, reputation, agentLoading, reputationLoading, error, notFound } =
     useAgentDetail(id ?? '')
   const history = useAgentReputation(id ?? '', { includeSummary: false })
@@ -181,6 +191,10 @@ const AgentDetailPage: React.FC = () => {
   }
 
   const hue = idToHue(id ?? 'unknown')
+  const normalizedCapabilityQuery = capabilityQuery.trim()
+  const filteredCapabilities = agent?.capabilities.filter((capability) =>
+    capability.toLowerCase().includes(normalizedCapabilityQuery.toLowerCase()),
+  ) ?? []
 
   return (
     <div className={styles.page} data-testid="agent-detail-page">
@@ -232,11 +246,23 @@ const AgentDetailPage: React.FC = () => {
           <h2 id="capabilities-heading" className={styles.sectionHeading}>
             {t('common.capabilities', { defaultValue: 'Capabilities' })}
           </h2>
+          <input
+            type="search"
+            className={styles.capabilitySearch}
+            aria-label="Search capabilities"
+            placeholder="Search capabilities"
+            value={capabilityQuery}
+            onChange={(event) => setCapabilityQuery(event.target.value)}
+          />
           <div className={styles.capabilityRow} role="list">
-            {agent.capabilities.length === 0 ? (
+            {normalizedCapabilityQuery && filteredCapabilities.length === 0 ? (
+              <span className={styles.emptyText}>
+                No capabilities match '{normalizedCapabilityQuery}'
+              </span>
+            ) : agent.capabilities.length === 0 ? (
               <span className={styles.emptyText}>{t('common.none', { defaultValue: 'None' })}</span>
             ) : (
-              agent.capabilities.map((cap) => (
+              filteredCapabilities.map((cap) => (
                 <span
                   key={cap}
                   role="listitem"
@@ -247,7 +273,7 @@ const AgentDetailPage: React.FC = () => {
                   }}
                   data-testid={`capability-${cap}`}
                 >
-                  {cap}
+                  {highlightCapability(cap, normalizedCapabilityQuery)}
                 </span>
               ))
             )}

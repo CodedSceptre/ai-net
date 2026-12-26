@@ -240,6 +240,13 @@ exports[`AgentDetailPage > renders fully loaded agent with all sections 1`] = `
       >
         Capabilities
       </h2>
+      <input
+        aria-label="Search capabilities"
+        class="_capabilitySearch_0b2b55"
+        placeholder="Search capabilities"
+        type="search"
+        value=""
+      />
       <div
         class="_capabilityRow_0b2b55"
         role="list"

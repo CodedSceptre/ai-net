@@ -151,6 +151,18 @@
   gap: 0.5rem;
 }
 
+.capabilitySearch {
+  display: block;
+  width: min(100%, 24rem);
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border-color, #334155);
+  border-radius: 0.5rem;
+  background: var(--surface-color, #0f172a);
+  color: var(--text-color, #f8fafc);
+  font: inherit;
+}
+
 .capabilityTag {
   padding: 0.25rem 0.75rem;
   border-radius: 999px;
