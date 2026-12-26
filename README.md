@@ -287,6 +287,7 @@ npm run test:e2e
 
 - [Freighter Wallet Setup](docs/WALLET_SETUP.md): Dedicated testnet account, funding, and wallet connection instructions.
 - [Developer Setup Guide](docs/DEVELOPER_SETUP.md): Fast onboarding from clean clone to running local node, testnet deployments, Freighter wallet setup, and testing.
+- [SDK Quickstart (TypeScript, Python, Browser JS)](docs/SDK_QUICKSTART.md): Self-contained tutorials for registering agents, submitting tasks, and polling results in TypeScript/Node.js, Python, and browser JavaScript with Freighter wallet.
 - [Architecture Specification](docs/architecture/index.md): System context, component architecture, Mermaid sequence diagrams, and security model.
 - [Architecture Decision Records](docs/adr/README.md): Why the core design choices were made — storage, payment layer, LLM provider, agent data model, and event versioning.
 - [REST API Reference](docs/API_REFERENCE.md): Comprehensive per-endpoint documentation, error codes taxonomy, authentication headers, and runnable curl examples.
