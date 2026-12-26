@@ -4,6 +4,7 @@ import { getGlobalJobQueue, type JobQueue, type JobStatus } from "../../queue";
 import { tracingService } from "../../services/tracing";
 import { adminAuthMiddleware } from "../middleware/auth";
 import { resultCache } from "../../cache/resultCache";
+import { resetWalletDailyQuota, peekWalletDailyQuota } from "../middleware/walletQuota";
 import {
   actorFromRequest,
   auditLogToCsv,
@@ -247,6 +248,88 @@ export function createAdminRouter(options: AdminRouterOptions = {}): Router {
 
   router.use("/queue", createAdminQueueRouter(jobQueue));
   router.use("/", createAdminQueueRouter(jobQueue));
+
+  // ── Per-wallet quota management endpoints (Issue #1046) ───────────────────
+
+  const quotaResetBodySchema = z.object({
+    wallet: z.string().min(1),
+  }).strict();
+
+  /**
+   * @openapi
+   * /api/admin/quota/reset:
+   *   post:
+   *     summary: Reset daily task quota for a wallet
+   *     description: Clears the 24-hour rolling-window submission count for the specified wallet address so it can submit tasks immediately.
+   *     tags: [Admin]
+   *     security:
+   *       - AdminApiKey: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [wallet]
+   *             properties:
+   *               wallet:
+   *                 type: string
+   *                 example: "GBZXN7PIRZGNMHGA728XZVOG2GUFIDLAZ6AF2I2MD2OCYTAF2K1K4AAA"
+   *     responses:
+   *       200:
+   *         description: Quota cleared
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 wallet: { type: string }
+   *                 reset: { type: boolean }
+   *       400:
+   *         description: Missing or invalid wallet address
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden — missing or invalid admin API key
+   */
+  router.post(
+    "/quota/reset",
+    validate(quotaResetBodySchema),
+    (req: Request, res: Response) => {
+      const { wallet } = req.body as z.infer<typeof quotaResetBodySchema>;
+      resetWalletDailyQuota(wallet);
+      logger.info({ wallet, actor: actorFromRequest(req) }, "admin: wallet quota reset");
+      res.json({ wallet, reset: true });
+    },
+  );
+
+  /**
+   * @openapi
+   * /api/admin/quota/{wallet}:
+   *   get:
+   *     summary: Inspect the current daily quota state for a wallet
+   *     tags: [Admin]
+   *     security:
+   *       - AdminApiKey: []
+   *     parameters:
+   *       - in: path
+   *         name: wallet
+   *         required: true
+   *         schema: { type: string }
+   *     responses:
+   *       200:
+   *         description: Current quota state
+   */
+  router.get("/quota/:wallet", (req: Request, res: Response) => {
+    const state = peekWalletDailyQuota(req.params.wallet);
+    res.json({
+      wallet: req.params.wallet,
+      count: state.count,
+      remaining: state.remaining,
+      resetAt: new Date(state.resetAtMs).toISOString(),
+      exceeded: state.exceeded,
+    });
+  });
 
   // ── Result cache invalidation endpoints (Issue #723) ──────────────────────
 
