@@ -5,6 +5,8 @@ import { usePayments, type PaymentRow } from '../hooks/usePayments'
 import { useToast } from '../hooks/useToast'
 import { useBreadcrumbLabel } from '../components/layout/Breadcrumb'
 import { Skeleton } from '../components/common/Skeleton'
+import { EmptyState } from '../components/common/EmptyState'
+import { PaymentsEmptyIllustration } from '../components/common/illustrations'
 import { PaymentFeedback } from '../components/wallet/PaymentFeedback'
 import {
   exportFilename,
@@ -146,10 +148,14 @@ function PaymentsPage() {
             Payment History
           </h1>
         </div>
-        <div className={styles.emptyState}>
-          <CreditCard size={48} aria-hidden="true" className={styles.emptyIcon} />
-          <p>Connect your wallet to view payment history.</p>
-        </div>
+        <EmptyState
+          illustration={<PaymentsEmptyIllustration />}
+          title="Wallet not connected"
+          description="Connect your Stellar wallet to view your payment history."
+          primaryAction={{ label: 'Connect Wallet', to: '/wallet' }}
+          variant="card"
+          data-testid="payments-wallet-empty"
+        />
       </div>
     )
   }
@@ -299,7 +305,21 @@ function PaymentsPage() {
             ) : pagedRows.length === 0 ? (
               <tr>
                 <td colSpan={6} className={styles.emptyCell}>
-                  No payment records found.
+                  <EmptyState
+                    illustration={<PaymentsEmptyIllustration />}
+                    title="No payment history yet"
+                    description={
+                      hasActiveFilters
+                        ? 'No payments match the current filters. Try adjusting or clearing them.'
+                        : 'Payments will appear here once you complete a task and agents are compensated on-chain.'
+                    }
+                    primaryAction={
+                      hasActiveFilters
+                        ? { label: 'Clear Filters', onClick: clearFilters }
+                        : { label: 'Submit a Task', to: '/tasks/new' }
+                    }
+                    data-testid="payments-history-empty"
+                  />
                 </td>
               </tr>
             ) : (
