@@ -5,6 +5,7 @@ Use these docs as the navigation entry point for implementation and operations w
 | Document | Purpose |
 |---|---|
 | [Architecture](architecture/index.md) | System context, Mermaid diagrams, task lifecycle, payment/escrow sequence, layer responsibilities, and test map |
+| [Architecture Decision Records](adr/README.md) | ADR index — why the core design choices were made |
 | [Design System](design-system.md) | Frontend semantic tokens, theme model, and component conventions |
 | [REST API Reference](API_REFERENCE.md) | Public API endpoints, schemas, errors, and examples |
 | [Governance Voting Guide](GOVERNANCE_GUIDE.md) | Agent-governance voting rules, proposal lifecycle, Soroban RPC access, and multisig actions |
