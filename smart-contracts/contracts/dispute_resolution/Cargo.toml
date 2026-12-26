@@ -2,6 +2,7 @@
 name = "dispute-resolution"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 publish = false
 
 [lib]
@@ -11,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 soroban-sdk = { version = "=22.0.11" }
 
 [dev-dependencies]
+multisig_governance = { path = "../multisig_governance" }
 soroban-sdk = { version = "=22.0.11", features = ["testutils"] }
 
 [profile.release]

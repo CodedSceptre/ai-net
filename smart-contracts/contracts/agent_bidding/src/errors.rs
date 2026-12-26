@@ -74,4 +74,22 @@ pub enum Error {
     AuctionNotAbortable = 25,
     /// An arithmetic operation overflowed while scoring bids.
     ArithmeticOverflow = 26,
+    /// Contract is already initialized.
+    AlreadyInitialized = 27,
+    /// Winner cannot claim bond refund.
+    WinnerCannotClaimRefund = 28,
+    /// Bond refund has already been claimed.
+    RefundAlreadyClaimed = 29,
+    /// Claim window has expired.
+    ClaimWindowExpired = 30,
+    /// Bidder bond already refunded.
+    AlreadyRefunded = 31,
+    /// Bid exceeds maximum budget.
+    BidOverBudget = 32,
+    /// Bid is below reserve price.
+    BidBelowReserve = 33,
+    /// The `expires_at` field is outside the allowed `[now+1h, now+72h]` window.
+    InvalidExpiry = 34,
+    /// The bid being operated on has already expired.
+    BidExpired = 35,
 }

@@ -1,102 +1,148 @@
-import { Component, ErrorInfo, ReactNode } from 'react';
-import { useTranslation } from 'react-i18next';
+/**
+ * ErrorBoundary — catches render errors in the React component tree.
+ *
+ * Behaviour (issue #951):
+ *  - componentDidCatch reports the error to Sentry (via the shared
+ *    services/sentry adapter) together with the component stack and the
+ *    boundary label, and stores the resulting event ID in state.
+ *  - Fallback UI: human-readable message, error ID (Sentry event ID or a
+ *    local fallback), "Reload page" and "Try again" actions plus a link back
+ *    to the dashboard.
+ *  - Accepts an optional `fallback` prop for custom per-component fallbacks.
+ *  - RouteErrorBoundary wraps individual route elements so a crash in one
+ *    route does not take down other pages or the navigation shell.
+ */
+
+import { Component, type ErrorInfo, type ReactNode } from "react";
+import { captureException } from "../../services/sentry";
+import styles from "./ErrorBoundary.module.css";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 interface Props {
   children?: ReactNode;
+  /** Optional label shown in the error screen to identify which area failed */
+  label?: string;
+  /** Optional custom fallback UI; replaces the default when provided. */
+  fallback?: ReactNode;
 }
 
 interface State {
   hasError: boolean;
-  errorCode: string | null;
+  error: Error | null;
+  errorId: string | null;
 }
 
-/**
- * The fallback is a separate function component so the class boundary can use
- * translations through the normal `useTranslation` hook.
- */
-function ErrorFallback({ errorCode }: { errorCode: string | null }) {
-  const { t } = useTranslation();
+// ---------------------------------------------------------------------------
+// Default fallback UI
+// ---------------------------------------------------------------------------
+
+interface FallbackProps {
+  errorId: string;
+  onRetry: () => void;
+}
+
+function DefaultFallback({ errorId, onRetry }: FallbackProps) {
+  const reload = () => {
+    window.location.reload();
+  };
 
   return (
-    <div
-      role="alert"
-      aria-live="assertive"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        minHeight: '400px',
-        padding: '40px',
-        textAlign: 'center',
-        background: 'var(--panel-bg, var(--surface-panel-translucent))',
-        backdropFilter: 'blur(12px)',
-        border: '1px solid var(--panel-border, var(--white-alpha-08))',
-        borderRadius: '16px',
-        margin: '40px auto',
-        maxWidth: '600px',
-        boxShadow: 'var(--shadow-md)'
-      }}
-    >
-      <h2 style={{ color: 'var(--danger, var(--status-danger))', marginBottom: '16px', fontSize: '1.8rem' }}>
-        {t('error.title')}
-      </h2>
-      <p style={{ color: 'var(--text-secondary, var(--text-muted))', marginBottom: '24px' }}>
-        {t('error.description')}
+    <div className={styles.container} role="alert">
+      <div className={styles.icon} aria-hidden="true">⚠</div>
+      <h2 className={styles.heading}>Something went wrong</h2>
+      <p className={styles.body}>
+        An unexpected error occurred. The engineering team has been notified.
       </p>
-      <div style={{
-        background: 'var(--surface-black-subtle)',
-        padding: '12px 24px',
-        borderRadius: '8px',
-        fontFamily: 'monospace',
-        fontSize: '1.1rem',
-        color: 'var(--surface-primary)',
-        border: '1px dashed var(--white-alpha-10)',
-        marginBottom: '24px'
-      }}>
-        {t('error.code')} <span id="error-code">{errorCode}</span>
+      <p className={styles.errorId}>
+        Error ID: <code>{errorId}</code>
+      </p>
+      <div className={styles.actions}>
+        <button type="button" className={styles.primaryButton} onClick={reload}>
+          Reload page
+        </button>
+        <button
+          type="button"
+          className={styles.secondaryButton}
+          onClick={onRetry}
+          data-testid="error-boundary-retry"
+        >
+          Try again
+        </button>
+        <a href="/" className={styles.secondaryButton}>
+          Return to Dashboard
+        </a>
       </div>
-      <button
-        onClick={() => window.location.reload()}
-        style={{
-          padding: '10px 20px',
-          background: 'var(--primary, var(--accent-secondary))',
-          color: 'var(--text-inverse)',
-          border: 'none',
-          borderRadius: '8px',
-          cursor: 'pointer',
-          fontWeight: 600
-        }}
-      >
-        {t('error.reload')}
-      </button>
     </div>
   );
 }
 
+// ---------------------------------------------------------------------------
+// ErrorBoundary
+// ---------------------------------------------------------------------------
+
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
-    errorCode: null,
+    error: null,
+    errorId: null,
   };
 
-  public static getDerivedStateFromError(_error: Error): State {
-    // Generate a structured error code based on random hex
-    const errorCode = `ERR-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    return { hasError: true, errorCode };
+  public static getDerivedStateFromError(error: Error): State {
+    return { hasError: true, error, errorId: null };
   }
 
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('ErrorBoundary caught an error:', error, errorInfo);
+  public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
+    const errorId = captureException(error, {
+      componentStack: errorInfo.componentStack ?? undefined,
+      label: this.props.label,
+    });
+    this.setState({ errorId });
+
+    if (import.meta.env.DEV) {
+      console.error("ErrorBoundary caught an error:", error, errorInfo);
+    }
   }
 
-  public render() {
+  private handleRetry = (): void => {
+    this.setState({ hasError: false, error: null, errorId: null });
+  };
+
+  public render(): ReactNode {
     if (this.state.hasError) {
-      return <ErrorFallback errorCode={this.state.errorCode} />;
+      if (this.props.fallback) {
+        return this.props.fallback;
+      }
+      const id = this.state.errorId ?? `local-${Math.random().toString(36).slice(2, 10)}`;
+      return <DefaultFallback errorId={id} onRetry={this.handleRetry} />;
     }
 
     return this.props.children;
   }
+}
+
+// ---------------------------------------------------------------------------
+// RouteErrorBoundary — wraps individual route elements
+// ---------------------------------------------------------------------------
+
+export interface RouteErrorBoundaryProps {
+  label?: string;
+  children?: ReactNode;
+}
+
+/**
+ * Lightweight wrapper — use this around individual route elements so that one
+ * broken route does not crash the entire app shell.
+ *
+ * Usage:
+ *   <RouteErrorBoundary label="Dashboard">
+ *     <DashboardPage />
+ *   </RouteErrorBoundary>
+ */
+export function RouteErrorBoundary({ children, label }: RouteErrorBoundaryProps) {
+  return <ErrorBoundary label={label}>{children}</ErrorBoundary>;
 }
 
 export default ErrorBoundary;
