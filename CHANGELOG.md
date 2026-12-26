@@ -9,6 +9,8 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Local Kubernetes dev overlay (`infra/k8s/dev/`) with `make dev-up` / `make dev-down` targets for single-replica, low-resource cluster development against mocked dependencies (local Redis, testnet RPC defaults). Closes #696.
+
 ### Changed
 
 - **Smart Contracts MSRV**: Enforced Minimum Supported Rust Version (MSRV) **1.91.0** via `[workspace.package].rust-version` in `smart-contracts/Cargo.toml`, inherited across all workspace member crates, and verified on every PR/push in `.github/workflows/smart-contracts.yml` (native build, `wasm32v1-none` target build, and core tests). Future MSRV bumps require an explicit PR accompanied by a changelog entry.

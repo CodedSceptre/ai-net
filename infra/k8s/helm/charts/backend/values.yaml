@@ -17,6 +17,8 @@ service:
   type: ClusterIP
   port: 3000
 
+namespace: backend
+
 ingress:
   enabled: true
   className: nginx
@@ -74,8 +76,8 @@ config: {}
 # Prometheus custom metric for coordinator task queue depth.
 autoscaling:
   enabled: true
-  minReplicas: 2
-  maxReplicas: 10
+  minReplicas: 2    # Always run ≥2 for zone-level redundancy
+  maxReplicas: 10   # Cap prevents runaway scaling on a traffic storm
   targetCPUUtilizationPercentage: 70
   # Optional memory utilization target (set to null or omit to disable).
   targetMemoryUtilizationPercentage: 80

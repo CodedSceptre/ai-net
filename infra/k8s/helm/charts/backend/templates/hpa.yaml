@@ -8,6 +8,10 @@ metadata:
     app: {{ .Release.Name }}-backend
     app.kubernetes.io/name: ai-net-backend
     app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    # Scaling rationale: CPU target of 70% leaves 30% headroom before scale-out.
+    # Cooldown is controlled by cluster-level HPA settings (default 5 min scale-down).
+    # For queue-depth scaling, wire a Prometheus Adapter or KEDA external metric.
 spec:
   scaleTargetRef:
     apiVersion: apps/v1

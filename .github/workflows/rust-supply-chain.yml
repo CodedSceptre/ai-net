@@ -1,0 +1,112 @@
+name: Rust Supply-Chain Security
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'smart-contracts/**'
+      - '.github/workflows/rust-supply-chain.yml'
+  pull_request:
+    paths:
+      - 'smart-contracts/**'
+      - '.github/workflows/rust-supply-chain.yml'
+  schedule:
+    # Weekly Friday 07:00 UTC — scan for new advisories even when no code changes
+    - cron: '0 7 * * 5'
+  workflow_dispatch:
+
+concurrency:
+  group: rust-supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write  # Required for SARIF upload to GitHub Security tab
+
+jobs:
+  audit:
+    name: cargo audit (advisories)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: smart-contracts
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Run cargo audit
+        working-directory: smart-contracts
+        run: |
+          # --deny warnings treats unmaintained crates as failures too.
+          # Remove --deny warnings to downgrade unmaintained to a warning only.
+          cargo audit --deny warnings --config .cargo/audit.toml
+
+  deny:
+    name: cargo deny (licenses / bans / sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: smart-contracts/Cargo.toml
+          command: check
+          arguments: --config smart-contracts/deny.toml
+          # 'all' checks: advisories, licenses, bans, sources
+          command-arguments: "all"
+
+  weekly-summary:
+    name: Weekly supply-chain summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only produce a detailed summary on the scheduled run, not every PR.
+    if: github.event_name == 'schedule'
+    needs: [audit, deny]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Full audit report (JSON)
+        working-directory: smart-contracts
+        run: |
+          cargo audit --json 2>/dev/null | tee audit-report.json || true
+          echo "--- Audit summary ---"
+          cat audit-report.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          vulns = data.get('vulnerabilities', {})
+          print(f'Vulnerabilities found: {vulns.get(\"count\", 0)}')
+          for v in vulns.get('list', []):
+              adv = v.get('advisory', {})
+              pkg = v.get('package', {})
+              print(f'  [{adv.get(\"id\")}] {pkg.get(\"name\")} {pkg.get(\"version\")}: {adv.get(\"title\")}')
+          " || echo "No vulnerabilities or parse error"
+
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-report-${{ github.run_id }}
+          path: smart-contracts/audit-report.json
+          retention-days: 90
+          if-no-files-found: warn

@@ -12,9 +12,14 @@
 # ]
 
 [advisories]
+# Format: "RUSTSEC-YYYY-NNNN"  # <package>: <rationale>  [expires: YYYY-MM-DD]
 ignore = []
 
 [output]
 # Emit machine-readable JSON to stdout for downstream tooling (e.g. SARIF upload).
 # Set to "terminal" for human-readable output during local development.
 format = "terminal"
+
+[database]
+fetch = true
+stale = "warn"

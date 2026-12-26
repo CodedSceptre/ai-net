@@ -57,6 +57,12 @@ readinessProbe:
   failureThreshold: 3
   timeoutSeconds: 3
 
+env:
+  VITE_API_BASE_URL: "http://ai-net-backend.backend.svc.cluster.local:3000"
+
+# ── Horizontal Pod Autoscaler ───────────────────────────────────────────────
+# Frontend is CPU-light; HPA is useful mainly during traffic spikes from
+# marketing events. Keep disabled by default; enable per-environment in overlays.
 autoscaling:
   enabled: false
   minReplicas: 2

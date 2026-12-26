@@ -1,0 +1,66 @@
+# Dev overlay values for ai-net backend
+# Used with: helm upgrade --install ai-net-backend ./charts/backend -f values.yaml -f values-dev.yaml
+#
+# This profile targets kind/minikube for local development:
+#   - Single replica (saves resources on a laptop cluster)
+#   - Minimal CPU/memory requests
+#   - HPA disabled (single replica is intentional)
+#   - PDB disabled (single replica cannot satisfy minAvailable=1 during updates)
+#   - Testnet RPC and local Redis wired via env vars
+#   - NodePort exposure so services are reachable without an ingress controller
+
+replicaCount: 1
+
+image:
+  # Use a locally-built image; push to kind with:
+  #   docker build -t ai-net-backend:dev .
+  #   kind load docker-image ai-net-backend:dev
+  repository: ai-net-backend
+  tag: dev
+  pullPolicy: Never  # Never pull — use the image loaded into kind/minikube
+
+service:
+  # NodePort exposes the service on the host so curl localhost:<nodePort> works
+  # without port-forwarding or an ingress controller.
+  type: NodePort
+  port: 3000
+  nodePort: 30300  # Fixed port for predictability; change if it conflicts locally
+
+ingress:
+  enabled: false   # No ingress controller required in dev
+
+# ── Dev resource limits ────────────────────────────────────────────────────
+# Sized to run comfortably on a 2-vCPU laptop alongside kind control-plane.
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+# ── Autoscaling disabled for dev ──────────────────────────────────────────
+# Single replica is intentional; HPA would immediately scale to minReplicas=2.
+autoscaling:
+  enabled: false
+
+# ── PDB disabled for dev ──────────────────────────────────────────────────
+# A PDB with minAvailable=1 blocks rolling updates on a single-replica deployment.
+podDisruptionBudget:
+  minAvailable: 0
+
+# ── Dev environment variables ─────────────────────────────────────────────
+env:
+  NODE_ENV: development
+  PORT: "3000"
+  # Stellar Testnet RPC — no local mock needed; testnet is free and always up.
+  STELLAR_NETWORK: testnet
+  STELLAR_HORIZON_URL: "https://horizon-testnet.stellar.org"
+  STELLAR_RPC_URL: "https://soroban-testnet.stellar.org"
+  # Local Redis running in-cluster (see dev overlay Redis deployment below)
+  REDIS_URL: "redis://redis.dev.svc.cluster.local:6379"
+  # Venice AI — set via secret or override at deploy time:
+  #   helm upgrade ... --set env.VENICE_API_KEY=<key>
+  VENICE_API_KEY: ""
+  # Disable external auth for local testing (if supported by the app)
+  # SKIP_AUTH: "true"
