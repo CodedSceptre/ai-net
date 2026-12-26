@@ -1,0 +1,59 @@
+# Argo CD Notifications wiring for the backend Rollout.
+#
+# Applied into the argocd namespace (kubectl apply -n argocd -f ...) next to
+# the argocd-notifications controller. The trigger fires on rollout health
+# degradation and abort so on-call sees the automatic rollback alongside the
+# Rollout status in the Argo CD UI.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-notifications-cm
+  namespace: argocd
+data:
+  service.slack: |
+    token: $slack-token
+  trigger.on-rollout-progress: |
+    - when: app.status.sync.status == 'Synced' and app.status.health.status == 'Progressing'
+      send: [slack-rollout-progress]
+      oncePer: app.status.sync.revision
+  trigger.on-rollout-degraded: |
+    - when: app.status.health.status in ['Degraded', 'Suspended']
+      send: [slack-rollout-degraded]
+      oncePer: app.status.sync.revision
+  template.slack-rollout-progress: |
+    slack:
+      attachments: |
+        [{
+          "title": "{{.app.spec.destination.namespace}}/{{.app.metadata.name}} canary progressing",
+          "title_link": "{{.context.argocdUrl}}/applications/{{.app.metadata.name}}",
+          "color": "#18be52",
+          "fields": [
+            {"title": "Sync status", "value": "{{.app.status.sync.status}}"},
+            {"title": "Health", "value": "{{.app.status.health.status}}"}
+          ]
+        }]
+  template.slack-rollout-degraded: |
+    slack:
+      attachments: |
+        [{
+          "title": "{{.app.spec.destination.namespace}}/{{.app.metadata.name}} roll-out degraded/aborted",
+          "title_link": "{{.context.argocdUrl}}/applications/{{.app.metadata.name}}",
+          "color": "#ff4f4f",
+          "fields": [
+            {"title": "Action", "value": "Argo Rollouts auto-rolled back to the last stable revision"},
+            {"title": "Thresholds", "value": "5xx > 1% or p99 > 500 ms"},
+            {"title": "Health", "value": "{{.app.status.health.status}}"}
+          ]
+        }]
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: argocd-notifications-secret
+  namespace: argocd
+type: Opaque
+stringData:
+  # Bot token created by the on-call Slack workspace; replace out-of-band and
+  # never commit the real value here.
+  slack-token: replace-me

@@ -1,0 +1,42 @@
+# Stable + canary Services consumed by the backend Rollout.
+#
+# Both select the rollout pods through `app: ai-net-backend`; Argo Rollouts
+# additionally stamps `rollouts-pod-template-hash` onto each ReplicaSet so
+# the controller can pin each service to the stable or canary pods during a
+# promotion.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-net-backend-stable
+  namespace: ai-net
+  labels:
+    app: ai-net-backend
+    role: stable
+  annotations:
+    elbv2.k8s.aws/target-group: ai-net-staging-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-net-backend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-net-backend-canary
+  namespace: ai-net
+  labels:
+    app: ai-net-backend
+    role: canary
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-net-backend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

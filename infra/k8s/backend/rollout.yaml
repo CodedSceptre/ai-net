@@ -1,0 +1,140 @@
+# Argo Rollouts canary strategy for the ai-net backend.
+#
+# This Rollout replaces the previous backend Deployment: same name
+# (`ai-net-backend`), labels, selector and pod template, so on the first sync
+# Argo CD prunes the Deployment and the Rollout adopts its pods without a
+# service disruption. From then on every revision is promoted progressively:
+#
+#   10% → analyse 5m → 30% → analyse 5m → 60% → analyse 5m → 100%
+#
+# Every analysis run executes backend-canary-analysis (analysis-template.yaml),
+# which fails — aborting and auto-rolling back to the stable revision — when
+# the HTTP 5xx error rate exceeds 1% or p99 latency exceeds 500 ms.
+
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: ai-net-backend
+  namespace: ai-net
+  labels:
+    app: ai-net-backend
+    app.kubernetes.io/name: ai-net-backend
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: ai-net
+spec:
+  replicas: 10
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 1800
+  selector:
+    matchLabels:
+      app: ai-net-backend
+  template:
+    metadata:
+      labels:
+        app: ai-net-backend
+        app.kubernetes.io/name: ai-net-backend
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: ai-net
+    spec:
+      terminationGracePeriodSeconds: 45
+      containers:
+        - name: backend
+          image: ghcr.io/codedsceptre/ai-net-backend:main
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: PORT
+              value: "3000"
+            - name: DATABASE_URL
+              value: sqlite:////data/ai-net.db
+            - name: STELLAR_NETWORK
+              value: testnet
+            - name: VENICE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-net-venice-api-key
+                  key: api-key
+            - name: AWS_SECRETS_MANAGER_ARN
+              valueFrom:
+                secretKeyRef:
+                  name: ai-net-coordinator-secret-ref
+                  key: arn
+            - name: AWS_REGION
+              value: us-east-1
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://tempo.monitoring:4318
+            - name: OTEL_SERVICE_NAME
+              value: ai-net-backend
+          volumeMounts:
+            - name: sqlite-data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            runAsNonRoot: true
+      volumes:
+        - name: sqlite-data
+          persistentVolumeClaim:
+            claimName: ai-net-backend-sqlite
+  strategy:
+    canary:
+      canaryService: ai-net-backend-canary
+      stableService: ai-net-backend-stable
+      # Traffic weights are applied by the AWS Load Balancer Controller using
+      # the stable/canary target groups below; without an ingress mesh the
+      # controller falls back to replica-based weighting, which preserves the
+      # 10/30/60/100 promotion semantics.
+      steps:
+        - setWeight: 10
+        - pause:
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: backend-canary-analysis
+        - setWeight: 30
+        - pause:
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: backend-canary-analysis
+        - setWeight: 60
+        - pause:
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: backend-canary-analysis
+        - setWeight: 100
+        - analysis:
+            templates:
+              - templateName: backend-canary-analysis
+      # Analysis failure → abort: the controller scales the canary ReplicaSet
+      # to zero and keeps stable on the last successful revision (automatic
+      # rollback; the Slack trigger also announces the abort).
+      abortScaleDownDelaySeconds: 30
