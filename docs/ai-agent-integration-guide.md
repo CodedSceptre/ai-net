@@ -6,7 +6,7 @@
 
 > **New to ai-net?** Start with the hands-on tutorial: [Build a Custom Agent and Register It on ai-net](tutorials/BUILD_CUSTOM_AGENT.md). It walks you through scaffolding, local testing, testnet funding, staking, and registration in 30 minutes before coming back here for the full API reference.
 
-For model selection, prompt templates, context management, token-cost estimation, streaming, and Venice API error handling, see the [Venice AI Prompting Guide](VENICE_AI_PROMPTING.md).
+For the full list of approved capability slugs, their version history, deprecation records, JSON schema, and on-chain storage layout, see the [Capability Taxonomy Reference](CAPABILITY_TAXONOMY.md).
 
 ---
 
@@ -174,7 +174,7 @@ Registration stores your agent's capability, pricing, and HTTP endpoint in the *
 |---|---|---|
 | `name` | string | Human-readable agent name |
 | `contractAddress` | string | Your Stellar public key (G…) |
-| `capability` | string | One of: `coding`, `research`, `design`, `risk`, `report` |
+| `capability` | string | A canonical capability slug from the [Capability Taxonomy](CAPABILITY_TAXONOMY.md). Common values: `coding`, `research`, `design`, `risk-analysis`, `report`. |
 | `endpoint` | string | HTTPS URL where your agent accepts task assignments |
 | `supportedModels` | string[] | Venice AI model IDs your agent can use |
 
@@ -190,7 +190,7 @@ const JWT_TOKEN = process.env.AI_NET_JWT_TOKEN!;
 interface AgentRegistration {
   name: string;
   contractAddress: string;
-  capability: "coding" | "research" | "design" | "risk" | "report";
+  capability: string; // canonical slug from CAPABILITY_TAXONOMY.md, e.g. "research", "risk-analysis"
   endpoint: string;
   supportedModels: string[];
 }
