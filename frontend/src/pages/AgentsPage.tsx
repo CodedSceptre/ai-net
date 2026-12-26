@@ -7,7 +7,7 @@
  * and auto-refresh every 30 seconds.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { ArrowDownUp, Check, ChevronDown, Filter, LayoutGrid, List, Plus, Users, X } from 'lucide-react'
@@ -20,8 +20,7 @@ import { AgentTable } from '../components/agents/AgentTable'
 import { AgentFilterBar } from '../components/agents/AgentFilterBar'
 import { CapabilityTagFilter } from '../components/agents/CapabilityTagFilter'
 import { AgentDetailModal } from '../components/agents/AgentDetailModal'
-import { AgentRegistryCard } from '../components/agents/AgentRegistryCard'
-import { SearchWithTypeahead } from '../components/agents/SearchWithTypeahead'
+import { AgentCard } from '../components/agents/AgentCard'
 import { EmptyState } from '../components/common/EmptyState'
 import { AgentsEmptyIllustration, SearchEmptyIllustration } from '../components/common/illustrations'
 import { Skeleton, SkeletonCard } from '../components/common/Skeleton'
@@ -32,7 +31,6 @@ import {
   priceDomain,
   type SortKey,
 } from '../utils/agentRegistry'
-import { fuzzyMatch } from '../utils/fuzzy'
 import styles from './AgentsPage.module.css'
 import cardStyles from './AgentsCardPage.module.css'
 
@@ -165,12 +163,6 @@ function AgentsPage() {
   const error = isError ? 'Failed to load agents' : null
 
   const [selected, setSelected] = useState<AgentRecord | null>(null)
-  const [viewMode, setViewMode] = useState<ViewMode>('card')
-  const [mobileSheet, setMobileSheet] = useState<MobileSheet>(null)
-  const [sheetExpanded, setSheetExpanded] = useState(false)
-  const [tabletFiltersOpen, setTabletFiltersOpen] = useState(false)
-  const [compareAgents, setCompareAgents] = useState<AgentRecord[]>([])
-  const touchStart = useRef<{ agentId: string; x: number } | null>(null)
 
   // Quiet 30-second background poll so new agents appear without flashing the skeleton.
   useEffect(() => {
@@ -329,7 +321,7 @@ function AgentsPage() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.header}>
+      <header className={styles.header}>
         <div>
           <h1 className={styles.title}>
             {t('nav.agentRegistry', { defaultValue: 'Agent Registry' })}
@@ -591,7 +583,7 @@ function AgentsPage() {
               {viewMode === 'table' && (
                 <AgentTable
                   agents={visibleAgents}
-                  loading={loading}
+                  loading={false}
                   sortKey={filters.sortKey}
                   sortDir={filters.sortDir}
                   onSort={handleSort}

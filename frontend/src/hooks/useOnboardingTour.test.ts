@@ -1,16 +1,21 @@
 import { act, renderHook } from '@testing-library/react';
-import { ACTIONS, EVENTS, STATUS, type CallBackProps } from 'react-joyride';
+import {
+  TOUR_ACTIONS,
+  TOUR_EVENTS,
+  TOUR_STATUS,
+  type TourCallbackProps,
+} from './useOnboardingTour';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TOUR_COMPLETED_KEY, useOnboardingTour } from './useOnboardingTour';
 
-function event(fields: Partial<CallBackProps> = {}): CallBackProps {
+function event(fields: Partial<TourCallbackProps> = {}): TourCallbackProps {
   return {
-    action: ACTIONS.NEXT,
+    action: TOUR_ACTIONS.NEXT,
     index: 0,
-    status: STATUS.RUNNING,
-    type: EVENTS.STEP_AFTER,
+    status: TOUR_STATUS.RUNNING,
+    type: TOUR_EVENTS.STEP_AFTER,
     ...fields,
-  } as CallBackProps;
+  };
 }
 
 describe('useOnboardingTour', () => {
@@ -73,7 +78,7 @@ describe('useOnboardingTour', () => {
     const { result } = renderHook(() => useOnboardingTour());
     act(() => result.current.handleEvent(event()));
     expect(result.current.stepIndex).toBe(1);
-    act(() => result.current.handleEvent(event({ index: 1, action: ACTIONS.PREV })));
+    act(() => result.current.handleEvent(event({ index: 1, action: TOUR_ACTIONS.PREV })));
     expect(result.current.stepIndex).toBe(0);
     act(() => result.current.handleEvent(event({ index: 5 })));
     expect(result.current.run).toBe(false);

@@ -96,7 +96,6 @@ export function normalizeAgent(raw: unknown): AgentRecord {
       (typeof r.txHash === 'string' && r.txHash) ||
       undefined,
   }
-
 }
 
 /** Distinct capabilities present across the dataset, sorted alphabetically. */

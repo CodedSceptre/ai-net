@@ -1,6 +1,11 @@
 import { useEffect, useRef, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type MutableRefObject } from 'react';
 import Joyride, { type TooltipRenderProps } from 'react-joyride';
 import { useOnboarding } from '../../context/OnboardingContext';
+import {
+  TOUR_ACTIONS,
+  TOUR_EVENTS,
+  TOUR_STATUS,
+} from '../../hooks/useOnboardingTour';
 import styles from './OnboardingTour.module.css';
 
 function TourTooltip({
@@ -97,7 +102,21 @@ function TourTooltip({
 
 export default function OnboardingTour() {
   const tour = useOnboarding();
-  if (!tour) return null;
+  if (!tour || !tour.run) return null;
+
+  const step = tour.steps[tour.stepIndex];
+  if (!step) return null;
+
+  const isLastStep = tour.stepIndex === tour.steps.length - 1;
+  const targetLabel = step.target.split(',')[0].trim();
+
+  const emit = (action: string) =>
+    tour.handleEvent({
+      action,
+      index: tour.stepIndex,
+      status: TOUR_STATUS.RUNNING,
+      type: TOUR_EVENTS.STEP_AFTER,
+    });
 
   return (
     <>

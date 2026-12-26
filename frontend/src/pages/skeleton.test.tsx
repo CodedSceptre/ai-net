@@ -308,7 +308,9 @@ describe('PaymentsPage loading skeleton — /payments (#2)', () => {
       connectFreighter: vi.fn(),
       disconnect: vi.fn(),
       hasCompletedWizard: true,
-    } as ReturnType<typeof useWallet>);
+      keypair: null,
+      completeWizard: vi.fn(),
+    } as unknown as ReturnType<typeof useWallet>);
 
     const PaymentsPage = (await import('./PaymentsPage')).default;
     render(

@@ -1,4 +1,15 @@
-import React, { useState, useRef, useEffect } from 'react'
+/**
+ * LanguageSwitcher component
+ *
+ * Standalone dropdown for switching between supported languages.
+ * - Calls i18n.changeLanguage() on selection
+ * - Persists to localStorage under key 'ainet_locale'
+ * - Shows the active language with a checkmark
+ * - Keyboard accessible (Enter/Space to open, Escape to close,
+ *   ArrowDown to open, arrow keys move focus between options)
+ */
+
+import React, { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, Check, ChevronDown } from 'lucide-react'
 import styles from './LanguageSwitcher.module.css'
@@ -13,6 +24,8 @@ const LANGUAGES: LanguageOption[] = [
   { code: 'es', label: 'Español' },
 ]
 
+const LOCALE_STORAGE_KEY = 'ainet_locale'
+
 export const LanguageSwitcher: React.FC = () => {
   const { i18n, t } = useTranslation()
   const [isOpen, setIsOpen] = useState(false)
@@ -26,7 +39,7 @@ export const LanguageSwitcher: React.FC = () => {
   const handleSelect = (lang: 'en' | 'es') => {
     void i18n.changeLanguage(lang)
     try {
-      localStorage.setItem('ainet_locale', lang)
+      localStorage.setItem(LOCALE_STORAGE_KEY, lang)
     } catch {
       // Ignore localStorage write failures
     }
@@ -34,7 +47,7 @@ export const LanguageSwitcher: React.FC = () => {
     buttonRef.current?.focus()
   }
 
-  // Handle click outside
+  // Close on outside click
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -44,9 +57,7 @@ export const LanguageSwitcher: React.FC = () => {
     if (isOpen) {
       document.addEventListener('mousedown', handleClickOutside)
     }
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside)
-    }
+    return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [isOpen])
 
   // Sync focused index when opening
@@ -59,61 +70,7 @@ export const LanguageSwitcher: React.FC = () => {
     }
   }, [isOpen, currentLang])
 
-  // Keyboard navigation on trigger
   const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-/**
- * LanguageSwitcher component
- *
- * Standalone dropdown for switching between supported languages.
- * - Calls i18n.changeLanguage() on selection
- * - Persists to localStorage under key 'ainet_locale'
- * - Shows active language with a checkmark
- * - Keyboard accessible (Enter/Space to open, Escape to close, ArrowDown to open)
- */
-import React, { useState, useRef, useEffect } from 'react'
-import { useTranslation } from 'react-i18next'
-import { SUPPORTED_LANGUAGES } from '../../i18n/options'
-import type { SupportedLanguage } from '../../i18n/options'
-
-const LOCALE_STORAGE_KEY = 'ainet_locale'
-
-/**
- * Display metadata for each supported language. Keeping names in their own
- * language is a UI convention — they are intentionally not run through t().
- */
-const LANGUAGE_DISPLAY: Record<SupportedLanguage, { nativeName: string }> = {
-  en: { nativeName: 'English' },
-  es: { nativeName: 'Español' },
-  zh: { nativeName: '中文' },
-}
-
-export const LanguageSwitcher: React.FC = () => {
-  const { i18n, t } = useTranslation()
-  const [isOpen, setIsOpen] = useState(false)
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  const currentLang = (i18n.resolvedLanguage ?? 'en') as SupportedLanguage
-  const currentDisplay = LANGUAGE_DISPLAY[currentLang] ?? LANGUAGE_DISPLAY.en
-
-  const handleSelect = async (code: SupportedLanguage) => {
-    await i18n.changeLanguage(code)
-    localStorage.setItem(LOCALE_STORAGE_KEY, code)
-    setIsOpen(false)
-  }
-
-  // Close on outside click
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [])
-
-  const handleTriggerKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       setIsOpen(false)
     } else if (e.key === 'Enter' || e.key === ' ') {
@@ -125,7 +82,6 @@ export const LanguageSwitcher: React.FC = () => {
     }
   }
 
-  // Keyboard navigation within dropdown
   const handleDropdownKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault()
@@ -145,13 +101,16 @@ export const LanguageSwitcher: React.FC = () => {
         optionRefs.current[next]?.focus()
         return next
       })
-    } else if (e.key === 'Tab') {
-  const handleOptionKeyDown = (e: React.KeyboardEvent, code: SupportedLanguage) => {
+    }
+  }
+
+  const handleOptionKeyDown = (e: React.KeyboardEvent, code: 'en' | 'es') => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      void handleSelect(code)
+      handleSelect(code)
     } else if (e.key === 'Escape') {
       setIsOpen(false)
+      buttonRef.current?.focus()
     }
   }
 
@@ -204,6 +163,7 @@ export const LanguageSwitcher: React.FC = () => {
                   focusedIndex === index ? styles.optionFocused : ''
                 }`}
                 onClick={() => handleSelect(lang.code)}
+                onKeyDown={(e) => handleOptionKeyDown(e, lang.code)}
                 data-testid={`language-option-${lang.code}`}
               >
                 <span>{lang.label}</span>
@@ -212,83 +172,6 @@ export const LanguageSwitcher: React.FC = () => {
             )
           })}
         </div>
-  return (
-    <div
-      ref={containerRef}
-      style={{ position: 'relative', display: 'inline-block' }}
-      data-testid="language-switcher"
-    >
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        onKeyDown={handleTriggerKeyDown}
-        aria-haspopup="listbox"
-        aria-expanded={isOpen}
-        aria-label={t('a11y.languageSwitcher') + ': ' + currentDisplay.nativeName}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.25rem',
-          padding: '0.25rem 0.5rem',
-          background: 'transparent',
-          border: '1px solid currentColor',
-          borderRadius: '0.25rem',
-          cursor: 'pointer',
-          fontSize: '0.875rem',
-          color: 'inherit',
-        }}
-      >
-        <span>{currentDisplay.nativeName}</span>
-        <span aria-hidden="true">{isOpen ? '▲' : '▼'}</span>
-      </button>
-
-      {isOpen && (
-        <ul
-          role="listbox"
-          aria-label={t('a11y.languageSwitcher')}
-          style={{
-            position: 'absolute',
-            top: '100%',
-            right: 0,
-            marginTop: '0.25rem',
-            padding: '0.25rem 0',
-            background: 'var(--panel-bg, #1e293b)',
-            border: '1px solid var(--panel-border, #334155)',
-            borderRadius: '0.5rem',
-            listStyle: 'none',
-            minWidth: '8rem',
-            zIndex: 1000,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
-          }}
-        >
-          {SUPPORTED_LANGUAGES.map((code) => {
-            const option = LANGUAGE_DISPLAY[code]
-            const isActive = code === currentLang
-            return (
-              <li
-                key={code}
-                role="option"
-                aria-selected={isActive}
-                tabIndex={0}
-                onClick={() => void handleSelect(code)}
-                onKeyDown={(e) => handleOptionKeyDown(e, code)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '0.5rem 1rem',
-                  cursor: 'pointer',
-                  fontSize: '0.875rem',
-                  fontWeight: isActive ? 600 : 400,
-                  color: 'inherit',
-                }}
-              >
-                <span>{option.nativeName}</span>
-                {isActive && <span aria-hidden="true">✓</span>}
-              </li>
-            )
-          })}
-        </ul>
       )}
     </div>
   )
