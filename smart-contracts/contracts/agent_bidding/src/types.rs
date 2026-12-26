@@ -260,6 +260,10 @@ pub enum DataKey {
     Winner(Symbol),
     /// Stores the [`Escrow`] record for a task after `award_contract`.
     Escrow(Symbol),
+    /// Stores a single open [`Bid`] for a given (task, bidder) pair.
+    DirectBid(Symbol, Address),
+    /// Ordered list of bidder addresses that placed a direct bid for a task.
+    DirectBidders(Symbol),
 }
 
 // ─── Event Payloads ──────────────────────────────────────────────────────────
@@ -378,4 +382,43 @@ pub struct BidRejectedBelowReserveEvent {
     pub bid_amount: i128,
     pub reserve_price: i128,
     pub ledger: u32,
+}
+
+// ─── Direct-bid (open) model ─────────────────────────────────────────────────
+
+/// Minimum expiry offset a bidder must set, in ledger-seconds (1 hour).
+pub const BID_MIN_EXPIRY_SECS: u64 = 3_600;
+
+/// Maximum expiry offset a bidder may set, in ledger-seconds (72 hours).
+pub const BID_MAX_EXPIRY_SECS: u64 = 72 * 3_600;
+
+/// An open (non-sealed) bid placed directly against a task.
+///
+/// Unlike [`SealedBid`] in the commit-reveal auction, a `Bid` is immediately
+/// readable on-chain. It carries an `expires_at` timestamp so stale bids can
+/// be pruned permissionlessly via [`cancel_expired_bids`].
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Bid {
+    /// Who placed this bid.
+    pub bidder: Address,
+    /// Quoted price in stroops.
+    pub amount: i128,
+    /// Ledger timestamp after which this bid is considered expired.
+    /// Must be in `[now + BID_MIN_EXPIRY_SECS, now + BID_MAX_EXPIRY_SECS]`.
+    pub expires_at: u64,
+    /// Self-reported reputation score in `[0, 100]`.
+    pub reputation: u32,
+    /// Whether this bid has been cancelled (expired and purged).
+    pub cancelled: bool,
+}
+
+/// Emitted when `cancel_expired_bids` removes an individual expired bid.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BidExpiredEvent {
+    pub task_id: Symbol,
+    pub bidder: Address,
+    pub amount: i128,
+    pub expires_at: u64,
 }

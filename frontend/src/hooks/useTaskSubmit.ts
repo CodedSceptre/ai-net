@@ -18,11 +18,16 @@ export type TaskSubmitStatus = 'idle' | 'loading' | 'success' | 'error';
  *   - `status` — current submission lifecycle state.
  *   - `error` — human-readable error message, or `null` when there is no error.
  *   - `data` — the server response on success, or `null` otherwise.
+ *   - `lastPayload` — the payload from the most recent attempt, retained on
+ *     error so callers can retry without re-entering data. Cleared by `reset`.
+ *   - `reset` — resets status to `'idle'`, clears `error`, `data`, and
+ *     `lastPayload`.
  */
 export function useTaskSubmit() {
   const [status, setStatus] = useState<TaskSubmitStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<TaskSubmitResponse | null>(null);
+  const [lastPayload, setLastPayload] = useState<TaskSubmissionPayload | null>(null);
 
   const submitTask = useCallback(async (payload: TaskSubmissionPayload) => {
     /**
@@ -32,6 +37,7 @@ export function useTaskSubmit() {
      * @returns The server response containing the new task ID and DAG preview.
      * @throws Re-throws the underlying error after setting `status` to `'error'`.
      */
+    setLastPayload(payload);
     setStatus('loading');
     setError(null);
     setData(null);
@@ -50,10 +56,19 @@ export function useTaskSubmit() {
     }
   }, []);
 
+  const reset = useCallback(() => {
+    setStatus('idle');
+    setError(null);
+    setData(null);
+    setLastPayload(null);
+  }, []);
+
   return {
     submitTask,
     status,
     error,
     data,
+    lastPayload,
+    reset,
   };
 }

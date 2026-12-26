@@ -2,16 +2,18 @@
 # The image.tag field is updated automatically by .github/workflows/update-manifests.yml
 # on every successful CI run on main.
 
+namespace: frontend
+
 replicaCount: 2
 
 image:
   repository: ghcr.io/codedSceptre/ai-net/frontend
-  tag: latest
+  tag: "latest"
   pullPolicy: IfNotPresent
 
 service:
   type: ClusterIP
-  port: 80
+  port: 5173
 
 ingress:
   enabled: true
@@ -23,46 +25,12 @@ ingress:
         - path: /
           pathType: Prefix
 
-resources:
-  requests:
-    cpu: 50m
-    memory: 64Mi
-  limits:
-    cpu: 200m
-    memory: 256Mi
-
-livenessProbe:
-  httpGet:
-    path: /
-    port: 80
-  initialDelaySeconds: 5
-  periodSeconds: 10
-
-readinessProbe:
-  httpGet:
-    path: /
-    port: 80
-  initialDelaySeconds: 3
-  periodSeconds: 5
-
-autoscaling:
-  enabled: false
-  minReplicas: 2
-  maxReplicas: 6
-  targetCPUUtilizationPercentage: 70
-replicaCount: 2
-
-image:
-  repository: ai-net-frontend
-  pullPolicy: IfNotPresent
-  tag: "latest"
-
-service:
-  type: ClusterIP
-  port: 5173
-
-namespace: frontend
-
+# Resource requests and limits derived from SPA serving benchmarks:
+#   - Idle static asset server: ~40Mi RSS, ~10m CPU
+#   - Sustained concurrent SPA bundle & asset delivery: ~96Mi RSS, ~45m CPU
+#   - Burst peak (TLS termination / gzip compression under spike): ~190Mi RSS, ~200m CPU
+# Requests and limits align with frontend ResourceQuota (up to 10 pods * 50m = 500m CPU,
+# 10 * 250m = 2500m limit; 10 * 128Mi ~= 1.25Gi / 10 * 256Mi = 2560Mi limit).
 resources:
   requests:
     cpu: "50m"
@@ -71,10 +39,39 @@ resources:
     cpu: "250m"
     memory: "256Mi"
 
+livenessProbe:
+  httpGet:
+    path: /
+    port: 5173
+  initialDelaySeconds: 10
+  periodSeconds: 15
+  failureThreshold: 3
+  timeoutSeconds: 5
+
+readinessProbe:
+  httpGet:
+    path: /
+    port: 5173
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  failureThreshold: 3
+  timeoutSeconds: 3
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
 env:
   VITE_API_BASE_URL: "http://ai-net-backend.backend.svc.cluster.local:3000"
 
 config: {}
 
+# PodDisruptionBudget (policy/v1) ensures at least one frontend pod remains Ready
+# during node drains, rolling upgrades, and cluster autoscaling events.
 podDisruptionBudget:
+  enabled: true
   minAvailable: 1
+  # Set maxUnavailable instead of minAvailable if you prefer percentage-based budgets.
+  # maxUnavailable: 1

@@ -1,24 +1,127 @@
-import React from 'react';
-import { Bell, CheckCheck, Inbox } from 'lucide-react';
+import React, { useEffect, useState, type KeyboardEvent } from 'react';
+import { Bell, CheckCheck, Trash2, Inbox } from 'lucide-react';
+import { AnimatePresence } from 'framer-motion';
 import { useNotifications } from '../hooks/useNotifications';
 import NotificationItem from '../components/notifications/NotificationItem';
+import { notificationService } from '../services/notificationService';
+import type { NotificationCategory } from '../types/notification';
 import '../components/notifications/NotificationCenter.css';
 
-/**
- * NotificationsPage — /notifications
- *
- * Full notification history. The header dropdown intentionally shows only the
- * five most recent items; "View All" sends users here.
- */
-const NotificationsPage: React.FC = () => {
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+const CATEGORY_TABS: Array<{ id: NotificationCategory; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'agents', label: 'Agents' },
+];
 
-  const sortedNotifications = [...notifications].sort((a, b) => {
-    return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
-  });
+function getStoredWalletPublicKey(): string | null {
+  try {
+    return localStorage.getItem('wallet_pubkey') || localStorage.getItem('walletAddress');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Full-page notifications center (/notifications).
+ *
+ * Displays all notifications with read/unread differentiation, category filter
+ * tabs (All / Tasks / Payments / Agents), mark-all-as-read and clear-all
+ * controls, and the optional browser push permission banner.
+ */
+export const NotificationsPage: React.FC = () => {
+  const {
+    notifications,
+    filteredNotifications,
+    category,
+    setCategory,
+    categoryCounts,
+    unreadCount,
+    markAsRead,
+    markAllRead,
+    clearAll,
+    isLoading,
+  } = useNotifications();
+
+  const [showPermissionBanner, setShowPermissionBanner] = useState(false);
+  const publicKey = getStoredWalletPublicKey();
+
+  useEffect(() => {
+    if (!publicKey) return;
+    setShowPermissionBanner(notificationService.shouldShowPermissionPrompt(publicKey));
+  }, [publicKey]);
+
+  const handleEnablePush = async () => {
+    const permission = await notificationService.requestPermission();
+    if (permission === 'granted') {
+      await notificationService.registerServiceWorker();
+    }
+    if (publicKey) {
+      notificationService.dismissPermissionPrompt(publicKey);
+    }
+    setShowPermissionBanner(false);
+  };
+
+  const handleDismissBanner = () => {
+    if (publicKey) {
+      notificationService.dismissPermissionPrompt(publicKey);
+    }
+    setShowPermissionBanner(false);
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      const next = CATEGORY_TABS[(currentIndex + 1) % CATEGORY_TABS.length];
+      setCategory(next.id);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      const prev =
+        CATEGORY_TABS[(currentIndex - 1 + CATEGORY_TABS.length) % CATEGORY_TABS.length];
+      setCategory(prev.id);
+    }
+  };
 
   return (
-    <div className="notifications-page" data-testid="notifications-page">
+    <main className="notifications-page" data-testid="notifications-page">
+      {/* Optional browser push permission banner */}
+      {showPermissionBanner && (
+        <div
+          className="push-permission-banner"
+          role="region"
+          aria-label="Browser notification permission"
+          data-testid="push-permission-banner"
+        >
+          <div className="push-permission-banner-content">
+            <Bell size={18} className="push-permission-banner-icon" aria-hidden="true" />
+            <span>
+              Enable browser notifications to get real-time alerts for task completions,
+              payments, and agent events — even when this tab is in the background.
+            </span>
+          </div>
+          <div className="push-permission-banner-actions">
+            <button
+              type="button"
+              className="push-permission-enable-btn"
+              onClick={handleEnablePush}
+              data-testid="enable-push-btn"
+            >
+              Enable notifications
+            </button>
+            <button
+              type="button"
+              className="push-permission-dismiss-btn"
+              onClick={handleDismissBanner}
+              aria-label="Dismiss notification prompt"
+              data-testid="dismiss-push-btn"
+            >
+              Not now
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Page header */}
       <div className="notifications-page-header">
         <div className="notifications-page-title-group">
           <h1 className="notifications-page-title">
@@ -33,52 +136,119 @@ const NotificationsPage: React.FC = () => {
               {unreadCount} unread
             </span>
           )}
+          {isLoading && (
+            <span className="notifications-loading-indicator" aria-live="polite">
+              Refreshing…
+            </span>
+          )}
         </div>
 
-        {unreadCount > 0 && (
-          <button
-            type="button"
-            className="mark-all-read-btn"
-            onClick={markAllAsRead}
-            aria-label="Mark all notifications as read"
-            data-testid="mark-all-read-btn"
-          >
-            <CheckCheck size={15} aria-hidden="true" />
-            <span>Mark all as read</span>
-          </button>
-        )}
+        <div className="notifications-page-actions">
+          {unreadCount > 0 && (
+            <button
+              type="button"
+              className="mark-all-read-btn"
+              onClick={markAllRead}
+              aria-label="Mark all as read"
+              data-testid="mark-all-read-btn"
+            >
+              <CheckCheck size={15} aria-hidden="true" />
+              <span>Mark all as read</span>
+            </button>
+          )}
+          {notifications.length > 0 && (
+            <button
+              type="button"
+              className="clear-all-btn"
+              onClick={clearAll}
+              aria-label="Clear all notifications"
+              title="Clear all"
+              data-testid="clear-all-btn"
+            >
+              <Trash2 size={14} aria-hidden="true" />
+              <span>Clear all</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {sortedNotifications.length === 0 ? (
-        <div
-          className="notifications-page-empty"
-          data-testid="notifications-page-empty-state"
-        >
-          <div className="empty-state-icon-wrapper">
-            <Inbox size={36} className="empty-state-icon" aria-hidden="true" />
+      {/* Category filter tabs: All / Tasks / Payments / Agents */}
+      <div
+        className="notification-category-tabs"
+        role="tablist"
+        aria-label="Notification categories"
+        data-testid="notification-category-tabs"
+      >
+        {CATEGORY_TABS.map((tab, index) => {
+          const isSelected = category === tab.id;
+          const count = categoryCounts[tab.id];
+          return (
+            <button
+              key={tab.id}
+              id={`notification-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls="notifications-tabpanel"
+              tabIndex={isSelected ? 0 : -1}
+              className={`notification-category-tab ${isSelected ? 'active' : ''}`}
+              onClick={() => setCategory(tab.id)}
+              onKeyDown={(e) => handleTabKeyDown(e, index)}
+              data-testid={`notification-tab-${tab.id}`}
+            >
+              <span>{tab.label}</span>
+              <span className="notification-category-count" aria-hidden="true">
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Notification list */}
+      <div
+        id="notifications-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`notification-tab-${category}`}
+        className="notifications-page-body"
+        aria-busy={isLoading}
+      >
+        {filteredNotifications.length === 0 ? (
+          <div
+            className="notifications-page-empty"
+            data-testid="notifications-page-empty-state"
+          >
+            <div className="empty-state-icon-wrapper">
+              <Inbox size={28} className="empty-state-icon" aria-hidden="true" />
+            </div>
+            <p className="empty-state-title">
+              {category === 'all' ? 'No notifications yet' : `No ${category} notifications`}
+            </p>
+            <p className="empty-state-subtitle">
+              {category === 'all'
+                ? "We'll alert you when tasks update, payments settle, or agents register."
+                : `You don't have any ${category} notifications right now.`}
+            </p>
           </div>
-          <p className="empty-state-title">No notifications yet</p>
-          <p className="empty-state-subtitle">
-            We&apos;ll alert you when tasks update, payments settle, or agents go
-            offline.
-          </p>
-        </div>
-      ) : (
-        <div
-          className="notifications-page-list"
-          role="feed"
-          aria-label="All notifications"
-        >
-          {sortedNotifications.map((notification) => (
-            <NotificationItem
-              key={notification.id}
-              notification={notification}
-              onMarkAsRead={markAsRead}
-            />
-          ))}
-        </div>
-      )}
-    </div>
+        ) : (
+          <div
+            className="notifications-page-list notification-list"
+            role="feed"
+            aria-label={`${category} notifications`}
+          >
+            <AnimatePresence initial={false}>
+              {filteredNotifications.map((notification) => (
+                <NotificationItem
+                  key={notification.id}
+                  notification={notification}
+                  onMarkAsRead={markAsRead}
+                />
+              ))}
+            </AnimatePresence>
+          </div>
+        )}
+      </div>
+    </main>
   );
 };
 

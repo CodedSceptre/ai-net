@@ -135,7 +135,27 @@ describe('AgentsPage - URL persistence', () => {
     fireEvent.click(screen.getByRole('button', { name: 'research', pressed: false }))
 
     await waitFor(() => {
-      expect(screen.getByTestId('location-search').textContent).toContain('caps=research')
+      expect(screen.getByTestId('location-search').textContent).toContain('capabilities=research')
+    })
+  })
+
+  it('supports multi-select capability tags and Clear filters', async () => {
+    renderPage()
+    await screen.findByTestId('agent-row-agent-research-001')
+
+    fireEvent.click(screen.getByTestId('capability-tag-research'))
+    fireEvent.click(screen.getByTestId('capability-tag-risk'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search').textContent).toContain(
+        'capabilities=research%2Crisk'
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('clear-capability-filters-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search').textContent).toBe('')
     })
   })
 
