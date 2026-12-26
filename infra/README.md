@@ -81,24 +81,47 @@ terraform -chdir=infra apply production.plan
 Review the proposed changes before applying. After deployment, check the
 frontend at `/healthz` and the backend at `/health` on the HTTPS domain.
 
----
+## Local Kubernetes development
 
-## Local Dev Cluster (kind / minikube)
+The local Kubernetes profile runs one backend and frontend replica with low
+resource requests, a local Redis instance, and a disposable SQLite database.
+It builds the application images from the current checkout and loads them into
+the selected local cluster. The default profile also runs a local standalone
+Stellar network; set `DEV_MOCK_RPC=false` to use the testnet Horizon and
+Soroban RPC endpoints seeded in the overlay instead.
 
-A lightweight dev overlay lets you spin up a local cluster that mirrors production wiring without cloud costs.
+Prerequisites:
 
-**Quick start:**
+- Docker Engine 24 or newer, running
+- GNU Make 4 or newer
+- `kubectl` 1.29 or newer (keep it within one minor version of the cluster)
+- Either kind 0.23 or newer, or minikube 1.32 or newer
+- A local Kubernetes cluster created with kind or minikube
 
-```bash
-kind create cluster --name ai-net-dev
+For example, create a kind cluster with `kind create cluster --name ai-net-dev`
+or start minikube with `minikube start`. Make sure the corresponding local
+cluster is the current kubectl context (`kind-ai-net-dev` or `minikube`) before
+running either target. The Make targets refuse to operate on other contexts.
+
+```sh
 make dev-up
 ```
 
-See [`infra/k8s/dev/README.md`](k8s/dev/README.md) for full prerequisites and configuration options.
+By default, this uses `stellar/quickstart:testing` for local Horizon and
+Soroban RPC endpoints. To use the testnet endpoints instead, run
+`make dev-up DEV_MOCK_RPC=false`. To switch modes after deployment, run
+`make dev-down` and then `make dev-up` with the desired setting.
 
-**Tear down:**
+Forward the application services in separate terminals, then open
+`http://localhost:5173`:
 
-```bash
+```sh
+kubectl -n ai-net-dev port-forward service/ai-net-frontend 5173:80
+kubectl -n ai-net-dev port-forward service/ai-net-backend 3000:3000
+```
+
+Tear down the local profile and its dedicated namespace with:
+
+```sh
 make dev-down
-kind delete cluster --name ai-net-dev
 ```

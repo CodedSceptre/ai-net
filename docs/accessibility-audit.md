@@ -103,6 +103,14 @@ it('has no accessibility violations', async () => {
 })
 ```
 
+### Storybook Component Audit (`@storybook/addon-a11y` + `@storybook/test-runner`)
+```bash
+cd frontend
+npm run build-storybook
+npm run test-storybook:ci
+```
+Configured with WCAG 2.1 AA tags (`wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`) and `a11y.test: 'error'` in `frontend/.storybook/preview.ts` and `frontend/.storybook/test-runner.ts`, enforced in CI via `.github/workflows/storybook.yml`.
+
 ### Lighthouse CI (local)
 ```bash
 cd frontend

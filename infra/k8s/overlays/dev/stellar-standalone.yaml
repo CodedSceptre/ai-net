@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stellar-standalone
+  namespace: ai-net-dev
+  labels:
+    app: stellar-standalone
+    app.kubernetes.io/name: stellar-standalone
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stellar-standalone
+  template:
+    metadata:
+      labels:
+        app: stellar-standalone
+        app.kubernetes.io/name: stellar-standalone
+        app.kubernetes.io/part-of: ai-net
+        app.kubernetes.io/environment: dev
+    spec:
+      containers:
+        - name: stellar-standalone
+          image: stellar/quickstart:testing
+          args:
+            - --standalone
+            - --enable-soroban-rpc
+          env:
+            - name: STELLAR_NETWORK
+              value: standalone
+            - name: ENABLE_SOROBAN_RPC
+              value: "true"
+            - name: NETWORK_PASSPHRASE
+              value: "Standalone Network ; February 2017"
+          ports:
+            - name: horizon
+              containerPort: 8000
+            - name: stellar-core
+              containerPort: 11626
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: horizon
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 12
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stellar-standalone
+  namespace: ai-net-dev
+  labels:
+    app: stellar-standalone
+    app.kubernetes.io/name: stellar-standalone
+    app.kubernetes.io/part-of: ai-net
+    app.kubernetes.io/environment: dev
+spec:
+  type: ClusterIP
+  selector:
+    app: stellar-standalone
+  ports:
+    - name: horizon
+      port: 8000
+      targetPort: horizon
+    - name: stellar-core
+      port: 11626
+      targetPort: stellar-core

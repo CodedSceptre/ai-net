@@ -1,11 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import {
   DAGVisualizer,
   DAGCustomNode,
   STATUS_COLORS,
-  STATUS_BG,
   type DAGNodeData,
   type NodeStatus,
 } from './DAGVisualizer';

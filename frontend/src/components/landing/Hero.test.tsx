@@ -34,7 +34,7 @@ describe('Hero Component', () => {
 
   it('renders typing animation text', () => {
     renderComponent();
-    expect(screen.getByText((_, element) => {
+    expect(screen.getByText((_: unknown, element: Element | null) => {
       return element?.textContent?.includes('Research') ?? false;
     })).toBeInTheDocument();
   });

@@ -621,3 +621,47 @@
 .notification-group-dot.task {
   background: var(--accent-text-interactive);
 }
+
+/* Category filter tabs on NotificationsPage */
+.notification-category-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.16));
+  padding-bottom: 10px;
+}
+
+.notification-category-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle, rgba(148, 163, 184, 0.2));
+  background: transparent;
+  color: var(--text-secondary, #cbd5e1);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.notification-category-tab:hover {
+  color: var(--text-primary, #f8fafc);
+  border-color: var(--accent, #6366f1);
+}
+
+.notification-category-tab.active {
+  background: var(--accent, #6366f1);
+  border-color: var(--accent, #6366f1);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.notification-category-count {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}

@@ -38,7 +38,6 @@ const server = setupServer(
     const page = Number(url.searchParams.get('page') ?? 1);
     const pageSize = Number(url.searchParams.get('pageSize') ?? PAGE_SIZE);
     const start = (page - 1) * pageSize;
-    const end = start + pageSize;
     return HttpResponse.json(serverResponse.slice(0, start + pageSize > serverResponse.length ? serverResponse.length : start + pageSize));
   })
 );
@@ -116,5 +115,48 @@ describe('useInfiniteAgents', () => {
     const { unmount } = renderHook(() => useInfiniteAgents());
     unmount();
     expect(mockDisconnect).toHaveBeenCalled();
+  });
+
+  it('sends capability filter params in fetch requests without resetting scroll', async () => {
+    const seenUrls: string[] = [];
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+    server.use(
+      http.get('*/api/agents', ({ request }) => {
+        seenUrls.push(request.url);
+        const url = new URL(request.url);
+        const caps = (url.searchParams.get('capabilities') ?? '').split(',').filter(Boolean);
+        const filtered =
+          caps.length > 0
+            ? [
+                { ...makeAgent('filtered-research'), capabilities: ['research'] },
+                { ...makeAgent('filtered-risk'), capabilities: ['risk'] },
+              ].filter((agent) => caps.some((cap) => agent.capabilities.includes(cap)))
+            : agents1;
+        return HttpResponse.json(filtered);
+      })
+    );
+
+    const { result, rerender } = renderHook(
+      ({ capabilities }: { capabilities: string[] }) => useInfiniteAgents({ capabilities }),
+      { initialProps: { capabilities: [] as string[] } }
+    );
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    rerender({ capabilities: ['research', 'risk'] });
+
+    await waitFor(() => {
+      expect(seenUrls.some((url) => url.includes('capabilities=research,risk'))).toBe(true);
+    });
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.agents.map((a) => a.id)).toEqual([
+      'filtered-research',
+      'filtered-risk',
+    ]);
+    expect(scrollToSpy).not.toHaveBeenCalled();
+
+    scrollToSpy.mockRestore();
   });
 });

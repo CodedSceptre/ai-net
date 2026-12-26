@@ -11,6 +11,7 @@ import { createTask, getTask } from "../../../coordinator/taskStore";
 import { createLogger } from "../../../utils/logger";
 import { validate } from "../../middleware/validate";
 import { rateLimitMiddleware } from "../../middleware/rateLimit";
+import { walletDailyQuotaMiddleware } from "../../middleware/walletQuota";
 import { idempotencyMiddleware } from "../../middleware/idempotency";
 import { currentTraceId } from "../../../services/traceContext";
 import { computeTaskEstimate, parseEstimateAgentsQuery } from "../../../services/taskEstimate";
@@ -22,7 +23,7 @@ import { getGlobalJobQueue, type JobQueue, type JobPriority } from "../../../que
 import { createCancelTaskRouter } from "../cancel";
 
 // ── Validation config ────────────────────────────────────────────────────────
-const DAILY_TASK_LIMIT = Number(process.env.DAILY_TASK_LIMIT_PER_WALLET ?? 100);
+// DAILY_TASK_LIMIT_PER_WALLET is now enforced by walletDailyQuotaMiddleware.
 
 // ── Schemas ──────────────────────────────────────────────────────────────────
 
@@ -54,7 +55,7 @@ export function createV2TasksRouter(
   const jobQueue = queue ?? getGlobalJobQueue();
 
   // POST /api/tasks — v2 format with enhanced response, idempotent
-  tasksRouter.post("/", idempotencyMiddleware, rateLimitMiddleware, validate(createTaskSchema), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  tasksRouter.post("/", idempotencyMiddleware, rateLimitMiddleware, walletDailyQuotaMiddleware, validate(createTaskSchema), async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const { prompt, priority } = req.body as z.infer<typeof createTaskSchema>;
       const walletPublicKey =
@@ -63,25 +64,8 @@ export function createV2TasksRouter(
         (req.body as { walletPublicKey?: string })?.walletPublicKey ??
         "anonymous";
 
-      const dailyTaskLimit = getConfig().DAILY_TASK_LIMIT_PER_WALLET;
-      if (dailyTaskLimit > 0 && walletPublicKey !== "anonymous") {
-        const db = createTaskDb(getTaskDb());
-        const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-        const { total } = db.list(walletPublicKey, 1, 1, { createdAfter: since });
-        if (total >= dailyTaskLimit) {
-          res.status(429).json({
-            error: {
-              message: `Daily task limit reached (max ${dailyTaskLimit} per 24 hours)`,
-              code: "DAILY_LIMIT_EXCEEDED",
-            },
-            _meta: {
-              version: "2.0",
-              timestamp: new Date().toISOString(),
-            },
-          });
-          return;
-        }
-      }
+      // Per-wallet daily quota is enforced by walletDailyQuotaMiddleware
+      // earlier in the chain; nothing to check inline here.
 
       const taskId = `task_${nanoid(12)}`;
       const dag = decompose(taskId, prompt);

@@ -13,6 +13,7 @@ export interface Toast {
   id: string
   message: string
   type: ToastType
+  /** Sticky toasts use 0 and never auto-dismiss. */
   duration: number
   count?: number
   action?: ToastAction
@@ -30,14 +31,20 @@ export interface ToastContextValue {
   dismissToast: (id: string) => void
 }
 
+/**
+ * Auto-dismiss windows. The Toast component owns the actual timer (so hover can
+ * pause it); the provider only stores the duration on each toast.
+ */
 const defaultDurations: Record<ToastType, number> = {
-  success: 4000,
-  info: 4000,
+  success: 5000,
+  info: 5000,
   warning: 8000,
-  error: 8000,
+  error: 0,
 }
 
 export const ToastContext = createContext<ToastContextValue | undefined>(undefined)
+
+const MAX_VISIBLE_TOASTS = 3
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -67,47 +74,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const trimmed = message.trim()
       if (!trimmed) return ''
 
-      // — Group duplicates: same message + type merges and increments count
-      // Find existing toast with same message/type (case-sensitive)
-      let grouped = false
-      let targetId = ''
-      setToasts((prev) => {
-        const existingIndex = prev.findIndex((t) => t.message === trimmed && t.type === type)
-        if (existingIndex !== -1) {
-          grouped = true
-          const existing = prev[existingIndex]
-          targetId = existing.id
-          // clear old timer so it restarts
-          const oldTimer = timers.current.get(existing.id)
-          if (oldTimer) {
-            window.clearTimeout(oldTimer)
-            timers.current.delete(existing.id)
-          }
-          const updated: Toast = {
-            ...existing,
-            count: (existing.count ?? 1) + 1,
-            duration,
-            createdAt: Date.now(),
-            action: action ?? existing.action,
-          }
-          // move to end (top of stack visual) for freshness
-          const next = [...prev]
-          next.splice(existingIndex, 1)
-          next.push(updated)
-          return next
-        }
-        return prev
-      })
-
-      if (grouped) {
-        // schedule dismiss for the grouped toast
-        if (duration > 0) {
-          const timer = window.setTimeout(() => dismissToast(targetId), duration)
-          timers.current.set(targetId, timer)
-        }
-        return targetId
-      }
-
       const id =
         typeof crypto !== 'undefined' && 'randomUUID' in crypto
           ? crypto.randomUUID()
@@ -123,21 +89,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         createdAt: Date.now(),
       }
 
-      // stacking: keep max 3 visible, drop oldest if exceeded
+      // Stacking: keep at most 3 visible toasts, dropping the oldest.
       setToasts((prev) => {
         const next = [...prev, toast]
-        if (next.length > 3) return next.slice(next.length - 3)
-        return next
+        return next.length > MAX_VISIBLE_TOASTS
+          ? next.slice(next.length - MAX_VISIBLE_TOASTS)
+          : next
       })
-
-      if (duration > 0) {
-        const timer = window.setTimeout(() => dismissToast(id), duration)
-        timers.current.set(id, timer)
-      }
 
       return id
     },
-    [dismissToast],
+    [],
   )
 
   // External dispatch support (used by services/api.ts notifyToast)
@@ -161,11 +123,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('app-toast', handleExternalToast as EventListener)
   }, [showToast])
 
-  // cleanup timers on unmount
+  // Defensive timer cleanup on unmount (individual timers live in Toast)
   useEffect(() => {
+    const pending = timers.current
     return () => {
-      timers.current.forEach((timer) => window.clearTimeout(timer))
-      timers.current.clear()
+      pending.forEach((timer) => window.clearTimeout(timer))
+      pending.clear()
     }
   }, [])
 
