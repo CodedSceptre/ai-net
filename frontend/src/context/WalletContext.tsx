@@ -29,7 +29,7 @@ interface WalletContextType {
   completeWizard: () => void
 }
 
-const WalletContext = createContext<WalletContextType | undefined>(undefined)
+export const WalletContext = createContext<WalletContextType | undefined>(undefined)
 
 export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { t } = useTranslation()

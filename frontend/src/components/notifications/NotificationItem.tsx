@@ -39,6 +39,31 @@ const getNotificationIcon = (type: NotificationType) => {
   }
 };
 
+export function getDefaultNotificationLink(notification: AppNotification): string | undefined {
+  if (notification.link) return notification.link;
+  const meta = notification.metadata;
+  switch (notification.type) {
+    case 'task_completed':
+    case 'task_failed':
+    case 'task': {
+      const taskId = typeof meta?.taskId === 'string' ? meta.taskId : undefined;
+      return taskId ? `/tasks/${taskId}` : '/tasks/history';
+    }
+    case 'payment_received':
+    case 'payment_failed':
+    case 'payment_locked':
+    case 'payment':
+      return '/wallet';
+    case 'agent_registered':
+    case 'agent': {
+      const agentId = typeof meta?.agentId === 'string' ? meta.agentId : undefined;
+      return agentId ? `/agents/${agentId}` : '/agents';
+    }
+    default:
+      return undefined;
+  }
+}
+
 export const NotificationItem: React.FC<NotificationItemProps> = ({
   notification,
   onMarkAsRead,
@@ -46,13 +71,14 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({
 }) => {
   const navigate = useNavigate();
   const touchStartX = useRef<number | null>(null);
+  const targetLink = getDefaultNotificationLink(notification);
 
   const handleClick = () => {
     if (!notification.read) {
       onMarkAsRead(notification.id);
     }
-    if (notification.link) {
-      navigate(notification.link);
+    if (targetLink) {
+      navigate(targetLink);
       onClose?.();
     }
   };
@@ -114,10 +140,10 @@ export const NotificationItem: React.FC<NotificationItemProps> = ({
 
         {messageText && <p className="notification-description">{messageText}</p>}
 
-        {notification.link && (
+        {targetLink && (
           <div className="notification-link-hint">
             <span>View details</span>
-            <ChevronRight size={12} />
+            <ChevronRight size={12} aria-hidden="true" />
           </div>
         )}
       </div>

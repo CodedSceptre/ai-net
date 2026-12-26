@@ -1,7 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 
 const HORIZON_URL = 'https://horizon-testnet.stellar.org'
-const POLL_INTERVAL = 10_000
+const POLL_INTERVAL = 30_000
+
+export const LOW_BALANCE_XLM = 10
+export const CRITICAL_BALANCE_XLM = 1
 
 /** Minimum account reserve: 1 XLM base + 0.5 XLM per subentry */
 const MIN_BASE_RESERVE_XLM = 1
@@ -184,7 +187,7 @@ export function useWalletBalance(publicKey: string | null): BalanceInfo {
 
     intervalRef.current = setInterval(fetchBalance, POLL_INTERVAL)
 
-    return () => {
+    const stopInterval = () => {
       if (intervalRef.current) {
         clearInterval(intervalRef.current)
         intervalRef.current = null

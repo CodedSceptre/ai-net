@@ -142,6 +142,13 @@ export const apiClient = {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
 
+  put: <T>(path: string, body?: unknown, init?: Omit<RequestInit, 'method' | 'body'>) =>
+    request<T>(path, {
+      ...init,
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+    
   delete: <T>(path: string, init?: Omit<RequestInit, 'method'>) =>
     request<T>(path, { ...init, method: 'DELETE' }),
 };
